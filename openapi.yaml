@@ -436,9 +436,31 @@ paths:
       responses: { "201": { $ref: "#/components/responses/Success" } }
   /scan/gds/products/{barcode}:
     get:
-      summary: 通过 GDS 第三方服务查询 13/14 位条码商品，仅返回模板所需的商品字段
+      summary: 通过阿里云市场 cmapi00067163 查询 13/14 位商品条码（沿用原 GDS 路径）
+      security: [{ UserBearer: [] }]
       parameters: [{ name: barcode, in: path, required: true, schema: { type: string, pattern: '^\\d{13,14}$' } }]
-      responses: { "200": { $ref: "#/components/responses/Success" }, "502": { $ref: "#/components/responses/Error" }, "503": { $ref: "#/components/responses/Error" } }
+      responses:
+        "200":
+          description: 商品信息（无零售价时 price 为 null），未匹配时 data 为 null，提交前请核实
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: [object, "null"]
+                    properties:
+                      productFullName: { type: string }
+                      gtin: { type: string }
+                      picture_filename: { type: [string, "null"], format: uri }
+                      brandcn: { type: [string, "null"] }
+                      specification: { type: [string, "null"] }
+                      gpcname: { type: [string, "null"] }
+                      firm_name: { type: [string, "null"] }
+                      price: { type: [number, "null"], description: 单件零售价（人民币元） }
+        "401": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /admin/products/{id}/stock-adjustments:
     post:
       tags: [Admin]

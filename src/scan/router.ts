@@ -12,7 +12,8 @@ import { config } from "../config.js";
 import { db } from "../db.js";
 import type { DbRow } from "../domain/types.js";
 import { AppError } from "../errors.js";
-import { localizeGdsPicture, normalizeGtin, parseGdsProduct, queryGdsProduct } from "../gds/service.js";
+import { normalizeGtin } from "../gds/service.js";
+import { lookupBarcode } from "./aliyun.js";
 import { pagination, parse, requireUserId, routeParam } from "../lib/http.js";
 
 const scan = Router();
@@ -20,33 +21,18 @@ const uploads = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
 const allowed = new Set(["image/jpeg", "image/png", "image/webp"]);
 
-scan.get("/gds/products/:barcode", async (req, res) => {
+scan.get("/gds/products/:barcode", userAuth, async (req, res) => {
   const barcode = parse(z.string().trim().regex(/^\d{13,14}$/), routeParam(req.params.barcode));
-  const gtin = normalizeGtin(barcode);
-  // New records use the canonical 14-digit GTIN. Keep the raw value as a fallback for existing cache rows.
-  const [cached] = await db.query<DbRow[]>(
-    "SELECT barcode, response_body FROM scan_api_cache WHERE barcode IN (?, ?) ORDER BY barcode = ? DESC LIMIT 1",
-    [gtin, barcode, gtin]
-  );
-  if (cached[0]) {
-    const product = parseGdsProduct(String(cached[0].response_body), gtin);
-    return res.json({ data: product ? await localizeGdsPicture(product) : null });
-  }
-  const result = await queryGdsProduct(barcode);
-  await db.execute(
-    "INSERT INTO scan_api_cache (barcode, response_body) VALUES (?, ?) ON DUPLICATE KEY UPDATE response_body = VALUES(response_body)",
-    [result.gtin, result.body]
-  );
-  const product = parseGdsProduct(result.body, result.gtin);
-  res.json({ data: product ? await localizeGdsPicture(product) : null });
+  res.json({ data: await lookupBarcode(barcode) });
 });
 
 scan.get("/barcodes/:barcode", async (req, res) => {
   const barcode = parse(z.string().trim().regex(/^\d{6,64}$/), routeParam(req.params.barcode));
   const cachedBarcode = /^\d{13,14}$/.test(barcode) ? normalizeGtin(barcode) : barcode;
+  const alternate = /^0\d{13}$/.test(cachedBarcode) ? cachedBarcode.slice(1) : barcode;
   const [[official], [submitted], [cached]] = await Promise.all([
-    db.query<DbRow[]>("SELECT id, product_no AS barcode, name, price, category_id, cover_image FROM products WHERE product_no = ? AND status = 1 AND deleted_at IS NULL LIMIT 1", [barcode]),
-    db.query<DbRow[]>("SELECT id, barcode, name, price, category_id, cover_image FROM scan_products WHERE barcode = ? AND status = 'approved' ORDER BY id DESC LIMIT 1", [barcode]),
+    db.query<DbRow[]>("SELECT id, product_no AS barcode, name, price, category_id, cover_image FROM products WHERE product_no IN (?, ?) AND status = 1 AND deleted_at IS NULL ORDER BY product_no = ? DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
+    db.query<DbRow[]>("SELECT id, barcode, name, price, category_id, cover_image FROM scan_products WHERE barcode IN (?, ?) AND status = 'approved' ORDER BY barcode = ? DESC, id DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
     db.query<DbRow[]>(
       "SELECT barcode, response_body FROM scan_api_cache WHERE barcode IN (?, ?) ORDER BY barcode = ? DESC LIMIT 1",
       [cachedBarcode, barcode, cachedBarcode]
@@ -57,7 +43,7 @@ scan.get("/barcodes/:barcode", async (req, res) => {
   if (cached[0]) {
     return res.json({ data: { barcode, body: String(cached[0].response_body), source: "cache", cached: true } });
   }
-  throw new AppError(404, "BARCODE_NOT_FOUND", "未找到条码信息，第三方条码服务尚未配置");
+  throw new AppError(404, "BARCODE_NOT_FOUND", "未找到本地条码信息");
 });
 
 scan.post("/products", userAuth, async (req, res) => {
