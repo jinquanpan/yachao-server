@@ -2,6 +2,7 @@ import cors from "cors";
 import express from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
+import multer from "multer";
 import path from "node:path";
 import { addressesRouter } from "./addresses/router.js";
 import { adminRouter } from "./admin/router.js";
@@ -11,6 +12,8 @@ import { catalogRouter } from "./catalog/router.js";
 import { config } from "./config.js";
 import { couponsRouter, meCouponsRouter } from "./coupons/router.js";
 import { db } from "./db.js";
+import { AppError } from "./errors.js";
+import type { ResultSetHeader } from "mysql2";
 import { favoritesRouter } from "./favorites/router.js";
 import { authenticate, errorHandler, notFound, requestContext } from "./middleware.js";
 import { checkoutRouter, ordersRouter } from "./orders/router.js";
@@ -40,6 +43,24 @@ export function createApp() {
   });
 
   const sensitiveLimit = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
+  const logForm = multer({ limits: { fields: 32, fieldSize: 32 * 1024, parts: 33 } }).none();
+  app.post(`${config.API_PREFIX}/logs`, rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    standardHeaders: "draft-8",
+    legacyHeaders: false
+  }), express.text({ limit: "1mb" }), logForm, async (req, res) => {
+    const body: unknown = req.body;
+    if (body === undefined) {
+      throw new AppError(400, "INVALID_LOG_BODY", "请发送 JSON、纯文本或 form-data 日志");
+    }
+    const params = typeof body === "string" ? body : JSON.stringify(body);
+    const [result] = await db.execute<ResultSetHeader>(
+      "INSERT INTO request_logs (params) VALUES (?)",
+      [params]
+    );
+    res.status(201).json({ data: { id: String(result.insertId) } });
+  });
   app.use(`${config.API_PREFIX}/auth`, sensitiveLimit, authRouter);
   app.use(`${config.API_PREFIX}/me/coupons`, sensitiveLimit, meCouponsRouter);
   app.use(`${config.API_PREFIX}/me`, meRouter);

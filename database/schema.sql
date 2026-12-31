@@ -491,3 +491,10 @@ CREATE TABLE `app_versions` (
   UNIQUE KEY `uk_app_versions_platform_version` (`platform`, `version`),
   KEY `idx_app_versions_platform_created` (`platform`, `created_at`)
 ) ENGINE=InnoDB COMMENT='版本管理';
+
+CREATE TABLE IF NOT EXISTS `request_logs` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `params` LONGTEXT NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

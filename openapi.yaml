@@ -13,6 +13,29 @@ tags:
   - { name: Payments, description: 支付退款 }
   - { name: Admin, description: 管理端动作 }
 paths:
+  /logs:
+    post:
+      summary: 接收并存储日志
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { type: object }
+                - { type: array }
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: { type: string }
+          text/plain:
+            schema: { type: string }
+      responses:
+        "201": { $ref: "#/components/responses/Success" }
+        "400": { description: 缺少请求体或格式无效 }
+        "413": { description: 请求体超过 1 MB }
+        "429": { description: 请求过于频繁 }
   /health:
     get:
       summary: 数据库健康检查
@@ -398,8 +421,8 @@ paths:
   /scan/products:
     post:
       security: [{ UserBearer: [] }]
-      summary: 提交待审扫码商品
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [barcode, name, price], properties: { barcode: { type: string }, name: { type: string }, price: { type: string }, category_id: { $ref: "#/components/schemas/Id" }, cover_image: { type: string, format: uri } } } } } }
+      summary: 扫码录入商品（super_admin 需分类并直接上架，普通用户待审核）
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [barcode, name, price], properties: { barcode: { type: string }, name: { type: string }, price: { type: string }, category_id: { $ref: "#/components/schemas/Id" }, stock: { type: integer, minimum: 0, maximum: 2147483647, default: 0, description: 管理员初始库存 }, cover_image: { type: string, format: uri } } } } } }
       responses: { "201": { $ref: "#/components/responses/Success" } }
   /scan/products/mine:
     get:

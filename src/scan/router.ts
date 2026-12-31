@@ -1,3 +1,5 @@
+import { transaction } from "../lib/transaction.js";
+import { approveScan } from "./approve.js";
 import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -47,11 +49,20 @@ scan.get("/barcodes/:barcode", async (req, res) => {
 });
 
 scan.post("/products", userAuth, async (req, res) => {
-  const input = parse(z.object({ barcode: z.string().trim().regex(/^\d{6,64}$/), name: z.string().trim().min(1).max(128), price: z.union([z.string(), z.number()]).transform(String), category_id: z.union([z.string().regex(/^\d+$/), z.number().int().positive()]).transform(String).optional(), cover_image: z.string().url().max(255).optional() }), req.body);
+  const input = parse(z.object({ barcode: z.string().trim().regex(/^\d{6,64}$/), name: z.string().trim().min(1).max(128), price: z.union([z.string(), z.number()]).transform(String), category_id: z.union([z.string().regex(/^\d+$/), z.number().int().positive()]).transform(String).optional(), stock: z.number().int().min(0).max(2147483647).default(0), cover_image: z.string().url().max(255).optional() }), req.body);
   if (!/^\d+(\.\d{1,2})?$/.test(input.price) || Number(input.price) < 0) throw new AppError(400, "INVALID_PRICE", "价格格式错误");
-  const [insert] = await db.execute<ResultSetHeader>("INSERT INTO scan_products (barcode, name, price, category_id, cover_image, status, submitted_by) VALUES (?, ?, ?, ?, ?, 'pending', ?)", [input.barcode, input.name, money(input.price), input.category_id ?? null, input.cover_image ?? null, requireUserId(req)]);
-  const [rows] = await db.query<DbRow[]>("SELECT id, barcode, name, price, category_id, cover_image, status, created_at FROM scan_products WHERE id = ?", [insert.insertId]);
-  res.status(201).json({ data: { ...rows[0], id: String(rows[0]?.id), price: money(rows[0]?.price) } });
+  const userId = requireUserId(req);
+  const publish = req.user?.role === "super_admin";
+  const data = await transaction(async connection => {
+    const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO scan_products (barcode, name, price, category_id, cover_image, status, submitted_by) VALUES (?, ?, ?, ?, ?, 'pending', ?)", [input.barcode, input.name, money(input.price), input.category_id ?? null, input.cover_image ?? null, userId]);
+    if (publish) {
+      const result = await approveScan(connection, String(insert.insertId), { stock: input.stock, reviewer_id: userId });
+      if (result.repeated) throw new AppError(409, "PRODUCT_EXISTS", "该条码已有商品，请在商品管理中修改");
+    }
+    const [rows] = await connection.query<DbRow[]>("SELECT id, barcode, name, price, category_id, cover_image, status, created_at FROM scan_products WHERE id = ?", [insert.insertId]);
+    return { ...rows[0], id: String(insert.insertId), price: money(rows[0]?.price) };
+  });
+  res.status(201).json({ data });
 });
 
 scan.get("/products/mine", userAuth, async (req, res) => {

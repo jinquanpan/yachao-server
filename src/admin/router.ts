@@ -8,6 +8,8 @@ import { AppError } from "../errors.js";
 import { parse, positiveId, routeParam } from "../lib/http.js";
 import { transaction } from "../lib/transaction.js";
 
+import { approveScan } from "../scan/approve.js";
+
 const router = Router();
 router.use(authenticate);
 const idValue = z.union([z.string().regex(/^\d+$/), z.number().int().positive()]).transform(String);
@@ -47,25 +49,7 @@ router.post("/orders/:orderNo/ship", async (req, res) => {
 router.post("/scan-products/:id/approve", async (req, res) => {
   const id = positiveId(routeParam(req.params.id));
   const input = parse(z.object({ stock: z.coerce.number().int().min(0).default(0), reviewer_id: idValue.optional() }), req.body);
-  const result = await transaction(async (connection) => {
-    const [rows] = await connection.query<DbRow[]>("SELECT * FROM scan_products WHERE id = ? FOR UPDATE", [id]);
-    const scan = rows[0];
-    if (!scan) throw new AppError(404, "SCAN_PRODUCT_NOT_FOUND", "扫码商品不存在");
-    if (scan.status === "approved") {
-      const [products] = await connection.query<DbRow[]>("SELECT id FROM products WHERE product_no = ?", [scan.barcode]);
-      return { scan_id: id, product_id: products[0] ? String(products[0].id) : null, repeated: true };
-    }
-    if (scan.status !== "pending") throw new AppError(409, "INVALID_REVIEW_STATUS", "该记录不可审核通过");
-    if (scan.category_id === null) throw new AppError(409, "CATEGORY_REQUIRED", "审核通过前必须设置分类");
-    const [existing] = await connection.query<DbRow[]>("SELECT id FROM products WHERE product_no = ? FOR UPDATE", [scan.barcode]);
-    if (existing[0]) {
-      await connection.execute("UPDATE scan_products SET status = 'approved', reviewed_by = ? WHERE id = ?", [input.reviewer_id ?? null, id]);
-      return { scan_id: id, product_id: String(existing[0].id), repeated: true };
-    }
-    const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO products (product_no, name, price, category_id, stock, sales_count, status, cover_image) VALUES (?, ?, ?, ?, ?, 0, 1, ?)", [scan.barcode, scan.name, scan.price, scan.category_id, input.stock, scan.cover_image]);
-    await connection.execute("UPDATE scan_products SET status = 'approved', reviewed_by = ? WHERE id = ?", [input.reviewer_id ?? null, id]);
-    return { scan_id: id, product_id: String(insert.insertId), repeated: false };
-  });
+  const result = await transaction(connection => approveScan(connection, id, input));
   res.json({ data: result });
 });
 
