@@ -33,8 +33,8 @@ scan.get("/barcodes/:barcode", async (req, res) => {
   const cachedBarcode = /^\d{13,14}$/.test(barcode) ? normalizeGtin(barcode) : barcode;
   const alternate = /^0\d{13}$/.test(cachedBarcode) ? cachedBarcode.slice(1) : barcode;
   const [[official], [submitted], [cached]] = await Promise.all([
-    db.query<DbRow[]>("SELECT id, product_no AS barcode, name, price, category_id, cover_image FROM products WHERE product_no IN (?, ?) AND status = 1 AND deleted_at IS NULL ORDER BY product_no = ? DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
-    db.query<DbRow[]>("SELECT id, barcode, name, price, category_id, cover_image FROM scan_products WHERE barcode IN (?, ?) AND status = 'approved' ORDER BY barcode = ? DESC, id DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
+    db.query<DbRow[]>("SELECT id, product_no AS barcode, name, spec, price, category_id, cover_image FROM products WHERE product_no IN (?, ?) AND status = 1 AND deleted_at IS NULL ORDER BY product_no = ? DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
+    db.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image FROM scan_products WHERE barcode IN (?, ?) AND status = 'approved' ORDER BY barcode = ? DESC, id DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
     db.query<DbRow[]>(
       "SELECT barcode, response_body FROM scan_api_cache WHERE barcode IN (?, ?) ORDER BY barcode = ? DESC LIMIT 1",
       [cachedBarcode, barcode, cachedBarcode]
@@ -49,17 +49,17 @@ scan.get("/barcodes/:barcode", async (req, res) => {
 });
 
 scan.post("/products", userAuth, async (req, res) => {
-  const input = parse(z.object({ barcode: z.string().trim().regex(/^\d{6,64}$/), name: z.string().trim().min(1).max(128), price: z.union([z.string(), z.number()]).transform(String), category_id: z.union([z.string().regex(/^\d+$/), z.number().int().positive()]).transform(String).optional(), stock: z.number().int().min(0).max(2147483647).default(0), cover_image: z.string().url().max(255).optional() }), req.body);
+  const input = parse(z.object({ barcode: z.string().trim().regex(/^\d{6,64}$/), name: z.string().trim().min(1).max(128), spec: z.string().trim().max(64).optional(), price: z.union([z.string(), z.number()]).transform(String), category_id: z.union([z.string().regex(/^\d+$/), z.number().int().positive()]).transform(String).optional(), stock: z.number().int().min(0).max(2147483647).default(0), cover_image: z.string().url().max(255).optional() }), req.body);
   if (!/^\d+(\.\d{1,2})?$/.test(input.price) || Number(input.price) < 0) throw new AppError(400, "INVALID_PRICE", "价格格式错误");
   const userId = requireUserId(req);
   const publish = req.user?.role === "super_admin";
   const data = await transaction(async connection => {
-    const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO scan_products (barcode, name, price, category_id, cover_image, status, submitted_by) VALUES (?, ?, ?, ?, ?, 'pending', ?)", [input.barcode, input.name, money(input.price), input.category_id ?? null, input.cover_image ?? null, userId]);
+    const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO scan_products (barcode, name, spec, price, category_id, cover_image, status, submitted_by) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)", [input.barcode, input.name, input.spec || null, money(input.price), input.category_id ?? null, input.cover_image ?? null, userId]);
     if (publish) {
       const result = await approveScan(connection, String(insert.insertId), { stock: input.stock, reviewer_id: userId });
       if (result.repeated) throw new AppError(409, "PRODUCT_EXISTS", "该条码已有商品，请在商品管理中修改");
     }
-    const [rows] = await connection.query<DbRow[]>("SELECT id, barcode, name, price, category_id, cover_image, status, created_at FROM scan_products WHERE id = ?", [insert.insertId]);
+    const [rows] = await connection.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image, status, created_at FROM scan_products WHERE id = ?", [insert.insertId]);
     return { ...rows[0], id: String(insert.insertId), price: money(rows[0]?.price) };
   });
   res.status(201).json({ data });
@@ -68,7 +68,7 @@ scan.post("/products", userAuth, async (req, res) => {
 scan.get("/products/mine", userAuth, async (req, res) => {
   const { page, pageSize, offset } = pagination(req.query);
   const userId = requireUserId(req);
-  const [rows] = await db.query<DbRow[]>("SELECT id, barcode, name, price, category_id, cover_image, status, created_at, updated_at FROM scan_products WHERE submitted_by = ? ORDER BY id DESC LIMIT ? OFFSET ?", [userId, pageSize, offset]);
+  const [rows] = await db.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image, status, created_at, updated_at FROM scan_products WHERE submitted_by = ? ORDER BY id DESC LIMIT ? OFFSET ?", [userId, pageSize, offset]);
   const [counts] = await db.query<DbRow[]>("SELECT COUNT(*) AS total FROM scan_products WHERE submitted_by = ?", [userId]);
   res.json({ data: rows.map((row) => ({ ...row, id: String(row.id), price: money(row.price) })), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
 });

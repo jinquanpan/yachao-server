@@ -17,7 +17,7 @@ export async function approveScan(connection: PoolConnection, id: string, input:
     await connection.execute("UPDATE scan_products SET status = 'approved', reviewed_by = ? WHERE id = ?", [input.reviewer_id ?? null, id]);
     return { scan_id: id, product_id: String(existing[0].id), repeated: true };
   }
-  const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO products (product_no, name, price, category_id, stock, sales_count, status, cover_image) VALUES (?, ?, ?, ?, ?, 0, 1, ?)", [scan.barcode, scan.name, scan.price, scan.category_id, input.stock, scan.cover_image]);
+  const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO products (product_no, name, price, category_id, stock, sales_count, status, cover_image, spec) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)", [scan.barcode, scan.name, scan.price, scan.category_id, input.stock, scan.cover_image, scan.spec ?? null]);
   await connection.execute("UPDATE scan_products SET status = 'approved', reviewed_by = ? WHERE id = ?", [input.reviewer_id ?? null, id]);
   return { scan_id: id, product_id: String(insert.insertId), repeated: false };
 }

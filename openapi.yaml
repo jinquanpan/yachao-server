@@ -233,6 +233,7 @@ paths:
                 category_id: { type: string }
                 cover_image: { type: string, format: uri }
                 stock: { type: integer, minimum: 0 }
+                spec: { type: string, maxLength: 64, description: 商品规格，可留空 }
                 expected_stock: { type: integer, minimum: 0, description: 查询时的原库存 }
       responses:
         "200": { $ref: "#/components/responses/Success" }
@@ -445,7 +446,7 @@ paths:
     post:
       security: [{ UserBearer: [] }]
       summary: 扫码录入商品（super_admin 需分类并直接上架，普通用户待审核）
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [barcode, name, price], properties: { barcode: { type: string }, name: { type: string }, price: { type: string }, category_id: { $ref: "#/components/schemas/Id" }, stock: { type: integer, minimum: 0, maximum: 2147483647, default: 0, description: 管理员初始库存 }, cover_image: { type: string, format: uri } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [barcode, name, price], properties: { barcode: { type: string }, name: { type: string }, spec: { type: string, maxLength: 64 }, price: { type: string }, category_id: { $ref: "#/components/schemas/Id" }, stock: { type: integer, minimum: 0, maximum: 2147483647, default: 0, description: 管理员初始库存 }, cover_image: { type: string, format: uri } } } } } }
       responses: { "201": { $ref: "#/components/responses/Success" } }
   /scan/products/mine:
     get:

@@ -29,12 +29,12 @@ it.each([
     await new Promise(resolve => server.once("listening", () => resolve(true)));
     const response = await fetch("http://127.0.0.1:" + (server.address() as AddressInfo).port + "/products/1", {
       method:"PATCH", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({ name:"茶", price:"3.00", category_id:"3", stock:10, expected_stock:0 })
+      body:JSON.stringify({ name:"茶", spec:"大号", price:"3.00", category_id:"3", stock:10, expected_stock:0 })
     });
     expect(response.status).toBe(status);
     if (status !== 200) expect(conn.execute).not.toHaveBeenCalled();
     else {
-      expect(conn.execute.mock.calls[0][1]).toEqual(["茶","3.00",3,null,10,"1"]);
+      expect(conn.execute.mock.calls[0][1]).toEqual(["茶","3.00",3,null,10,true,"大号","1"]);
       expect(conn.execute.mock.calls[1][1]).toEqual(["1","in",10,10,"product-edit","12"]);
     }
   } finally { server.close(); }

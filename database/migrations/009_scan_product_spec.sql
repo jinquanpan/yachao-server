@@ -1,0 +1,1 @@
+ALTER TABLE scan_products ADD COLUMN spec VARCHAR(64) NULL COMMENT '规格' AFTER name;

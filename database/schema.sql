@@ -182,6 +182,7 @@ CREATE TABLE `scan_products` (
   `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
   `barcode` VARCHAR(64) NOT NULL COMMENT '条码',
   `name` VARCHAR(128) NOT NULL COMMENT '商品名',
+  `spec` VARCHAR(64) NULL COMMENT '规格',
   `price` DECIMAL(10,2) NOT NULL COMMENT '价格',
   `category_id` INT NULL COMMENT '分类ID',
   `cover_image` VARCHAR(255) NULL COMMENT '图片路径',

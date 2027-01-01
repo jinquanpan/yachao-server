@@ -17,7 +17,7 @@ it.each(["user", "super_admin"] as const)("publishes only for authenticated admi
     req.user = { id: "12", session_id: "1", token_hash: "", role };
     next();
   }, scanRouter);
-  const input = { barcode: "6921294398434", category_id: "2", name: "茶", price: "3.00", stock: 17, role: "super_admin" };
+  const input = { barcode: "6921294398434", category_id: "2", name: "茶", spec: "500ml", price: "3.00", stock: 17, role: "super_admin" };
   connection.execute.mockReset().mockResolvedValue([{ insertId: 3 }]);
   connection.query.mockReset();
   if (role === "super_admin") {
@@ -32,10 +32,12 @@ it.each(["user", "super_admin"] as const)("publishes only for authenticated admi
     });
     expect(result.status).toBe(201);
     expect(connection.execute.mock.calls[0][0]).toContain("'pending'");
+    expect(connection.execute.mock.calls[0][1][2]).toBe("500ml");
     if (role === "user") expect(connection.execute).toHaveBeenCalledTimes(1);
     else {
       expect(connection.execute.mock.calls[1][0]).toContain("INSERT INTO products");
       expect(connection.execute.mock.calls[1][1][4]).toBe(17);
+      expect(connection.execute.mock.calls[1][1][6]).toBe("500ml");
       expect(connection.execute.mock.calls[2][1]).toEqual(["12", "3"]);
     }
   } finally {
