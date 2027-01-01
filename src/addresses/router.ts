@@ -27,7 +27,9 @@ router.get("/places", async (req, res) => {
 
 router.get("/map", async (req, res) => {
   const location = parse(coordinates, req.query.location);
-  const response = await amap("staticmap", { location, zoom: "16", size: "640*380", markers: "large,0x173BF6,A:" + location });
+  const params: Record<string, string> = { location, zoom: "16", size: "640*380" };
+  if (req.query.marker !== "0") params.markers = "large,0x173BF6,A:" + location;
+  const response = await amap("staticmap", params);
   if (!response.headers.get("content-type")?.startsWith("image/png"))
     throw new AppError(502, "AMAP_IMAGE", "地图暂不可用");
   res.json({ data: "data:image/png;base64," + Buffer.from(await response.arrayBuffer()).toString("base64") });
