@@ -4,7 +4,8 @@ import { z } from "zod";
 import { userAuth } from "../auth/middleware.js";
 import { jsonValue, money } from "../catalog/format.js";
 import { db } from "../db.js";
-import { ORDER_STATUSES, type DbRow } from "../domain/types.js";
+import type { DbRow } from "../domain/types.js";
+import { assigned, orderCounts, views, visibleOrders } from "./visibility.js";
 import { AppError } from "../errors.js";
 import { requestHash } from "../lib/crypto.js";
 import { pagination, parse, requireUserId, routeParam } from "../lib/http.js";
@@ -80,20 +81,22 @@ router.post("/", async (req, res) => {
 });
 
 router.get("/counts", async (req, res) => {
-  const [rows] = await db.query<DbRow[]>("SELECT status, COUNT(*) AS total FROM orders WHERE user_id = ? GROUP BY status", [requireUserId(req)]);
-  const counts = Object.fromEntries(ORDER_STATUSES.map((status) => [status, 0]));
-  for (const row of rows) counts[String(row.status)] = Number(row.total);
+  const counts = await orderCounts(requireUserId(req), req.user?.role === "super_admin");
   res.json({ data: counts });
 });
 
 router.get("/", async (req, res) => {
-  const query = parse(z.object({ status: z.enum([...ORDER_STATUSES, "all"]).optional(), page: z.coerce.number().int().positive().optional(), pageSize: z.coerce.number().int().positive().max(100).optional() }), req.query);
+  const query = parse(z.object({ status: z.enum([...views, "all"]).optional(), page: z.coerce.number().int().positive().optional(), pageSize: z.coerce.number().int().positive().max(100).optional() }), req.query);
   const { page, pageSize, offset } = pagination(query);
   const userId = requireUserId(req);
-  const statusSql = query.status && query.status !== "all" ? " AND status = ?" : "";
-  const values = query.status && query.status !== "all" ? [userId, query.status] : [userId];
-  const [orders] = await db.query<DbRow[]>(`SELECT * FROM orders WHERE user_id = ?${statusSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`, [...values, pageSize, offset]);
-  const [counts] = await db.query<DbRow[]>(`SELECT COUNT(*) AS total FROM orders WHERE user_id = ?${statusSql}`, values);
+  const { sql, values } = visibleOrders(userId, req.user?.role === "super_admin");
+  let source = `FROM (${sql}) v`;
+  if (query.status && query.status !== "all") {
+    source += " WHERE view_status = ?";
+    values.push(query.status);
+  }
+  const [orders] = await db.query<DbRow[]>(`SELECT * ${source} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...values, pageSize, offset]);
+  const [counts] = await db.query<DbRow[]>(`SELECT COUNT(*) AS total ${source}`, values);
   const ids = orders.map((order) => String(order.id));
   let items: DbRow[] = [];
   if (ids.length) [items] = await db.query<DbRow[]>(`SELECT * FROM order_items WHERE order_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`, ids);
@@ -102,7 +105,23 @@ router.get("/", async (req, res) => {
   res.json({ data: orders.map((order) => formatOrder(order, byOrder.get(String(order.id)) ?? [])), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
 });
 
-router.get("/:orderNo", async (req, res) => res.json({ data: await orderDetail(requireUserId(req), routeParam(req.params.orderNo)) }));
+router.get("/:orderNo", async (req, res) => res.json({ data: await orderDetail(requireUserId(req), routeParam(req.params.orderNo), req.user?.role === "super_admin") }));
+
+router.post("/:orderNo/approve", async (req, res) => {
+  const userId = requireUserId(req);
+  if (req.user?.role !== "super_admin") throw new AppError(403, "FORBIDDEN", "仅管理员可审核");
+  const orderNo = routeParam(req.params.orderNo);
+  await transaction(async connection => {
+    const [rows] = await connection.query<DbRow[]>("SELECT id, user_id, status, payment_id FROM orders WHERE order_no = ? FOR UPDATE", [orderNo]);
+    const order = rows[0];
+    if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
+    if (String(order.user_id) === userId) throw new AppError(403, "FORBIDDEN", "不能审核自己的订单");
+    if (order.status !== "pending-payment" || order.payment_id != null) throw new AppError(409, "INVALID_ORDER_STATUS", "订单已被接单或状态已变化");
+    await connection.execute("UPDATE orders SET status = 'pending-receipt', shipped_at = CURRENT_TIMESTAMP WHERE id = ?", [order.id]);
+    await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-payment', 'pending-receipt', ?, '预订审核通过')", [order.id, userId]);
+  });
+  res.json({ data: await orderDetail(userId, orderNo, true) });
+});
 
 router.post("/:orderNo/cancel", async (req, res) => {
   const userId = requireUserId(req);
@@ -128,23 +147,25 @@ router.post("/:orderNo/cancel", async (req, res) => {
 router.post("/:orderNo/confirm-receipt", async (req, res) => {
   const userId = requireUserId(req);
   const orderNo = routeParam(req.params.orderNo);
+  const admin = req.user?.role === "super_admin";
   await transaction(async (connection) => {
-    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? FOR UPDATE", [orderNo, userId]);
+    const [orders] = await connection.query<DbRow[]>(`SELECT o.* FROM orders o WHERE o.order_no = ? AND (o.user_id = ? OR (? = 1 AND ${assigned})) FOR UPDATE`, [orderNo, userId, Number(admin), userId]);
     const order = orders[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
     if (order.status !== "pending-receipt") throw new AppError(409, "INVALID_ORDER_STATUS", "只有待收货订单可以确认收货");
     await connection.execute("UPDATE orders SET status = 'completed', received_at = CURRENT_TIMESTAMP WHERE id = ?", [order.id]);
-    await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-receipt', 'completed', ?, '用户确认收货')", [order.id, userId]);
+    await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-receipt', 'completed', ?, ?)", [order.id, userId, String(order.user_id) === userId ? "用户确认收货" : "管理员完成跟进"]);
   });
-  res.json({ data: await orderDetail(userId, orderNo) });
+  res.json({ data: await orderDetail(userId, orderNo, admin) });
 });
 
 function formatOrder(order: DbRow, items: DbRow[]) {
   return { ...order, id: String(order.id), user_id: undefined, total: money(order.total), discount: money(order.discount), pay_amount: money(order.pay_amount), address_snapshot: jsonValue(order.address_snapshot, {}), items: items.map((item) => ({ ...item, id: String(item.id), order_id: undefined, product_id: String(item.product_id), sku_id: item.sku_id === null ? null : String(item.sku_id), price: money(item.price), product_snapshot: jsonValue(item.product_snapshot, {}), sku_snapshot: jsonValue(item.sku_snapshot, null) })) };
 }
 
-async function orderDetail(userId: string, orderNo: string) {
-  const [orders] = await db.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ?", [orderNo, userId]);
+async function orderDetail(userId: string, orderNo: string, admin = false) {
+  const { sql, values } = visibleOrders(userId, admin);
+  const [orders] = await db.query<DbRow[]>(sql + " AND o.order_no = ?", [...values, orderNo]);
   const order = orders[0];
   if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
   const [[items], [logs], [payments], [refunds]] = await Promise.all([

@@ -347,7 +347,10 @@ paths:
       security: [{ UserBearer: [] }]
       summary: 我的订单分页
       parameters:
-        - { name: status, in: query, schema: { type: string, enum: [all, pending-payment, pending-shipment, pending-receipt, completed, cancelled, after-sale] } }
+        - name: status
+          in: query
+          description: 按 view_status 筛选。本人未接单预订为 pending-shipment；管理员待审核为 review，已接单待跟进为 follow-up。返回 buyer_name 为下单人，status 为原始订单状态。
+          schema: { type: string, enum: [all, review, follow-up, pending-payment, pending-shipment, pending-receipt, completed, cancelled, after-sale] }
         - { name: page, in: query, schema: { type: integer } }
         - { name: pageSize, in: query, schema: { type: integer, maximum: 100 } }
       responses: { "200": { $ref: "#/components/responses/List" } }
@@ -362,8 +365,15 @@ paths:
       tags: [Orders]
       security: [{ UserBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/OrderNo" }]
-      summary: 本人订单完整详情
+      summary: 本人订单、管理员可审核或本人接单的订单详情
       responses: { "200": { $ref: "#/components/responses/Success" }, "404": { $ref: "#/components/responses/Error" } }
+  /orders/{orderNo}/approve:
+    post:
+      tags: [Orders]
+      security: [{ UserBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/OrderNo" }]
+      summary: 管理员审核通过并接单，不允许自审
+      responses: { "200": { $ref: "#/components/responses/Success" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
   /orders/{orderNo}/cancel:
     post:
       tags: [Orders]
@@ -377,7 +387,7 @@ paths:
       tags: [Orders]
       security: [{ UserBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/OrderNo" }]
-      summary: 确认收货
+      summary: 下单人或接单管理员确认完成
       responses: { "200": { $ref: "#/components/responses/Success" }, "409": { $ref: "#/components/responses/Error" } }
   /orders/{orderNo}/payments:
     post:

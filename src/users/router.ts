@@ -4,6 +4,7 @@ import { db } from "../db.js";
 import type { DbRow } from "../domain/types.js";
 import { parse, requireUserId } from "../lib/http.js";
 import { userAuth } from "../auth/middleware.js";
+import { orderCounts } from "../orders/visibility.js";
 
 const router = Router();
 router.use(userAuth);
@@ -15,13 +16,12 @@ router.get("/access", (req, res) => {
 
 router.get("/", async (req, res) => {
   const userId = requireUserId(req);
-  const [[users], [favoriteCounts], [couponCounts], [orderCounts]] = await Promise.all([
+  const [[users], [favoriteCounts], [couponCounts], orders] = await Promise.all([
     db.query<DbRow[]>("SELECT id, phone, username, nickname, avatar_url, platform, role, created_at FROM users WHERE id = ?", [userId]),
     db.query<DbRow[]>("SELECT COUNT(*) AS total FROM favorites WHERE user_id = ?", [userId]),
     db.query<DbRow[]>("SELECT COUNT(*) AS total FROM user_coupons WHERE user_id = ? AND status = 'unused' AND expire_at > CURRENT_TIMESTAMP", [userId]),
-    db.query<DbRow[]>("SELECT status, COUNT(*) AS total FROM orders WHERE user_id = ? GROUP BY status", [userId])
+    orderCounts(userId, req.user?.role === "super_admin")
   ]);
-  const orders = Object.fromEntries(orderCounts.map((row) => [String(row.status), Number(row.total)]));
   res.json({ data: { ...users[0], id: userId, stats: { favorites: Number(favoriteCounts[0]?.total ?? 0), available_coupons: Number(couponCounts[0]?.total ?? 0), orders } } });
 });
 
