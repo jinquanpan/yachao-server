@@ -10,21 +10,23 @@ import { transaction } from "../lib/transaction.js";
 
 const router = Router();
 router.use(userAuth);
+const coordinates = z.string().max(32).regex(/^-?\d{1,3}(\.\d+)?,-?\d{1,2}(\.\d+)?$/);
 router.get("/places", async (req, res) => {
-  const keywords = parse(z.string().trim().min(1).max(80), req.query.keywords);
-  const response = await amap("place/text", { keywords, offset: "10" });
+  const response = req.query.location !== undefined
+    ? await amap("place/around", { location: parse(coordinates, req.query.location), radius: "1000", sortrule: "distance", offset: "20" })
+    : await amap("place/text", { keywords: parse(z.string().trim().min(1).max(80), req.query.keywords), offset: "15" });
   const result = await response.json();
   if (result.status !== "1" || !Array.isArray(result.pois))
-    throw new AppError(502, "AMAP_SEARCH", "地点搜索失败，请手动填写");
+    throw new AppError(502, "AMAP_SEARCH", "地点搜索失败，请稍后重试");
   const value = (s: unknown) => typeof s === "string" ? s : "";
   res.json({ data: result.pois.map((p: Record<string, unknown>) => ({
     name: value(p.name), province: value(p.pname), city: value(p.cityname) || value(p.pname),
-    district: value(p.adname), street: value(p.address), location: value(p.location)
+    district: value(p.adname) || value(p.cityname), street: value(p.address), location: value(p.location)
   })) });
 });
 
 router.get("/map", async (req, res) => {
-  const location = parse(z.string().max(32).regex(/^-?\d{1,3}(\.\d+)?,-?\d{1,2}(\.\d+)?$/), req.query.location);
+  const location = parse(coordinates, req.query.location);
   const response = await amap("staticmap", { location, zoom: "16", size: "640*380", markers: "large,0x173BF6,A:" + location });
   if (!response.headers.get("content-type")?.startsWith("image/png"))
     throw new AppError(502, "AMAP_IMAGE", "地图暂不可用");
