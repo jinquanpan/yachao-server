@@ -18,7 +18,7 @@ const orderPayments = Router();
 const payments = Router();
 const callbacks = Router();
 const callbackLimit = rateLimit({ windowMs: 60_000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false });
-payments.use(userAuth);
+import { shopScope } from "../shops.js";
 
 const paymentNo = () => `PAY${Date.now()}${randomBytes(3).toString("hex").toUpperCase()}`;
 const refundNo = () => `REF${Date.now()}${randomBytes(3).toString("hex").toUpperCase()}`;
@@ -30,7 +30,7 @@ orderPayments.post("/:orderNo/payments", userAuth, async (req, res) => {
   const userId = requireUserId(req);
   const orderNo = routeParam(req.params.orderNo);
   const result = await transaction(async (connection) => {
-    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? FOR UPDATE", [orderNo, userId]);
+    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? AND shop_id = ? FOR UPDATE", [orderNo, userId, req.shopId]);
     const order = orders[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
     if (order.status !== "pending-payment") throw new AppError(409, "INVALID_ORDER_STATUS", "订单当前不可支付");
@@ -44,9 +44,9 @@ orderPayments.post("/:orderNo/payments", userAuth, async (req, res) => {
   res.status(201).json({ data: formatPayment(result) });
 });
 
-payments.get("/:paymentNo", async (req, res) => {
+payments.get("/:paymentNo", userAuth, shopScope, async (req, res) => {
   const [rows] = await db.query<DbRow[]>(`SELECT p.* FROM payments p JOIN orders o ON o.id = p.order_id
-    WHERE p.payment_no = ? AND o.user_id = ?`, [routeParam(req.params.paymentNo), requireUserId(req)]);
+    WHERE p.payment_no = ? AND o.user_id = ? AND o.shop_id = ?`, [routeParam(req.params.paymentNo), requireUserId(req), req.shopId]);
   if (!rows[0]) throw new AppError(404, "PAYMENT_NOT_FOUND", "支付单不存在");
   res.json({ data: formatPayment(rows[0]) });
 });
@@ -98,7 +98,7 @@ orderPayments.post("/:orderNo/refunds", userAuth, async (req, res) => {
       const [existing] = await connection.query<DbRow[]>("SELECT * FROM refunds WHERE refund_no = ?", [record.resource_id]);
       return existing[0] as DbRow;
     }
-    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? FOR UPDATE", [orderNo, userId]);
+    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? AND shop_id = ? FOR UPDATE", [orderNo, userId, req.shopId]);
     const order = orders[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
     if (!["pending-shipment", "pending-receipt", "completed", "after-sale"].includes(String(order.status))) throw new AppError(409, "INVALID_ORDER_STATUS", "订单当前不可申请退款");
@@ -123,7 +123,7 @@ orderPayments.post("/:orderNo/refunds", userAuth, async (req, res) => {
 });
 
 orderPayments.get("/:orderNo/refunds", userAuth, async (req, res) => {
-  const [rows] = await db.query<DbRow[]>(`SELECT r.* FROM refunds r JOIN orders o ON o.id = r.order_id WHERE o.order_no = ? AND o.user_id = ? ORDER BY r.id DESC`, [routeParam(req.params.orderNo), requireUserId(req)]);
+  const [rows] = await db.query<DbRow[]>(`SELECT r.* FROM refunds r JOIN orders o ON o.id = r.order_id WHERE o.order_no = ? AND o.user_id = ? AND o.shop_id = ? ORDER BY r.id DESC`, [routeParam(req.params.orderNo), requireUserId(req), req.shopId]);
   res.json({ data: rows.map((row) => ({ ...row, id: String(row.id), amount: money(row.amount), order_id: undefined, payment_id: undefined })) });
 });
 

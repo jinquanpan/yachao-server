@@ -18,9 +18,9 @@ router.get("/", async (req, res) => {
   const userId = requireUserId(req);
   const [[users], [favoriteCounts], [couponCounts], orders] = await Promise.all([
     db.query<DbRow[]>("SELECT id, phone, username, nickname, avatar_url, platform, role, created_at FROM users WHERE id = ?", [userId]),
-    db.query<DbRow[]>("SELECT COUNT(*) AS total FROM favorites WHERE user_id = ?", [userId]),
+    db.query<DbRow[]>("SELECT COUNT(*) AS total FROM favorites f JOIN products p ON p.id=f.product_id WHERE f.user_id = ? AND p.shop_id = ?", [userId, req.shopId]),
     db.query<DbRow[]>("SELECT COUNT(*) AS total FROM user_coupons WHERE user_id = ? AND status = 'unused' AND expire_at > CURRENT_TIMESTAMP", [userId]),
-    orderCounts(userId, req.user?.role === "super_admin")
+    orderCounts(userId, req.user?.role === "super_admin", req.shopId)
   ]);
   res.json({ data: { ...users[0], id: userId, stats: { favorites: Number(favoriteCounts[0]?.total ?? 0), available_coupons: Number(couponCounts[0]?.total ?? 0), orders } } });
 });

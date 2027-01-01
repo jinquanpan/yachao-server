@@ -9,9 +9,16 @@ import { parse, positiveId, routeParam } from "../lib/http.js";
 import { transaction } from "../lib/transaction.js";
 
 import { approveScan } from "../scan/approve.js";
+import { shopScope } from "../shops.js";
 
 const router = Router();
 router.use(authenticate);
+router.use((req, res, next) => {
+  if (req.user) return shopScope(req, res, next);
+  // Service tokens have no user membership; legacy integrations target shop 1.
+  req.shopId = positiveId(req.get("X-Shop-Id") ?? "1");
+  next();
+});
 const idValue = z.union([z.string().regex(/^\d+$/), z.number().int().positive()]).transform(String);
 
 router.post("/products/:id/stock-adjustments", async (req, res) => {
@@ -19,6 +26,8 @@ router.post("/products/:id/stock-adjustments", async (req, res) => {
   const input = parse(z.object({ change_qty: z.coerce.number().int().refine((value) => value !== 0), sku_id: idValue.optional(), reason: z.string().trim().min(1).max(64), biz_id: z.string().trim().max(64).optional(), operator_id: idValue.optional() }), req.body);
   const result = await transaction(async (connection) => {
     const table = input.sku_id ? "product_skus" : "products";
+    const [products] = await connection.query<DbRow[]>("SELECT id FROM products WHERE id=? AND shop_id=? FOR UPDATE", [productId, req.shopId]);
+    if (!products.length) throw new AppError(404, "PRODUCT_NOT_FOUND", "当前店铺无此商品");
     const id = input.sku_id ?? productId;
     const [rows] = await connection.query<DbRow[]>(`SELECT id, stock${input.sku_id ? ", product_id" : ""} FROM ${table} WHERE id = ? FOR UPDATE`, [id]);
     const row = rows[0];
@@ -36,7 +45,7 @@ router.post("/orders/:orderNo/ship", async (req, res) => {
   const input = parse(z.object({ carrier: z.string().trim().min(1).max(32), tracking_no: z.string().trim().min(1).max(64), operator_id: idValue.optional() }), req.body);
   const orderNo = routeParam(req.params.orderNo);
   await transaction(async (connection) => {
-    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? FOR UPDATE", [orderNo]);
+    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND shop_id = ? FOR UPDATE", [orderNo, req.shopId]);
     const order = orders[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
     if (order.status !== "pending-shipment") throw new AppError(409, "INVALID_ORDER_STATUS", "只有待发货订单可以发货");
@@ -49,7 +58,7 @@ router.post("/orders/:orderNo/ship", async (req, res) => {
 router.post("/scan-products/:id/approve", async (req, res) => {
   const id = positiveId(routeParam(req.params.id));
   const input = parse(z.object({ stock: z.coerce.number().int().min(0).default(0), reviewer_id: idValue.optional() }), req.body);
-  const result = await transaction(connection => approveScan(connection, id, input));
+  const result = await transaction(connection => approveScan(connection, id, input, req.shopId));
   res.json({ data: result });
 });
 
@@ -57,7 +66,7 @@ router.post("/scan-products/:id/reject", async (req, res) => {
   const id = positiveId(routeParam(req.params.id));
   const input = parse(z.object({ reason: z.string().trim().min(1).max(128), reviewer_id: idValue.optional() }), req.body);
   await transaction(async (connection) => {
-    const [rows] = await connection.query<DbRow[]>("SELECT * FROM scan_products WHERE id = ? FOR UPDATE", [id]);
+    const [rows] = await connection.query<DbRow[]>("SELECT * FROM scan_products WHERE id = ? AND shop_id = ? FOR UPDATE", [id, req.shopId]);
     if (!rows[0]) throw new AppError(404, "SCAN_PRODUCT_NOT_FOUND", "扫码商品不存在");
     if (rows[0].status !== "pending") throw new AppError(409, "INVALID_REVIEW_STATUS", "该记录不可拒绝");
     await connection.execute("UPDATE scan_products SET status = 'rejected', reviewed_by = ? WHERE id = ?", [input.reviewer_id ?? null, id]);

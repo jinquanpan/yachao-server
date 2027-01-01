@@ -2,6 +2,7 @@ declare global {
   namespace Express {
     interface Request {
       requestId: string;
+      shopId: string;
       rawBody?: Buffer;
       user?: {
         id: string;

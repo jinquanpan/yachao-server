@@ -22,6 +22,8 @@ import { resourceRouter } from "./resources/router.js";
 import { scanRouter, uploadsRouter } from "./scan/router.js";
 import { appRouter } from "./system/router.js";
 import { meRouter } from "./users/router.js";
+import { userAuth } from "./auth/middleware.js";
+import { listShops, shopScope } from "./shops.js";
 
 function corsOrigin() {
   if (config.CORS_ORIGIN.trim() === "*") return "*";
@@ -62,6 +64,9 @@ export function createApp() {
     res.status(201).json({ data: { id: String(result.insertId) } });
   });
   app.use(`${config.API_PREFIX}/auth`, sensitiveLimit, authRouter);
+  app.get(`${config.API_PREFIX}/me/shops`, userAuth, listShops);
+  app.use(["me", "home", "products", "cart", "favorites", "checkout", "orders", "scan"]
+    .map(path => `${config.API_PREFIX}/${path}`), userAuth, shopScope);
   app.use(`${config.API_PREFIX}/me/coupons`, sensitiveLimit, meCouponsRouter);
   app.use(`${config.API_PREFIX}/me`, meRouter);
   app.use(config.API_PREFIX, catalogRouter);
@@ -78,7 +83,11 @@ export function createApp() {
   app.use(`${config.API_PREFIX}/uploads`, sensitiveLimit, uploadsRouter);
   app.use(`${config.API_PREFIX}/app`, appRouter);
   app.use(`${config.API_PREFIX}/admin`, adminRouter);
-  app.use(`${config.API_PREFIX}/resources`, authenticate, resourceRouter);
+  app.use(`${config.API_PREFIX}/resources`, authenticate, (req, res, next) => {
+    // Raw tables span multiple shops; only the service token has global access.
+    if (!req.user) return next();
+    res.status(403).json({ error: { code: "SHOP_SCOPE_REQUIRED", message: "请使用店铺业务接口" } });
+  }, resourceRouter);
   app.use(notFound);
   app.use(errorHandler);
   return app;

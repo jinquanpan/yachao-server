@@ -187,6 +187,13 @@ paths:
       summary: 我的优惠券
       parameters: [{ name: status, in: query, schema: { type: string, enum: [unused, used, expired] } }]
       responses: { "200": { $ref: "#/components/responses/Success" } }
+  /me/shops:
+    get:
+      tags: [Users]
+      security: [{ UserBearer: [] }]
+      summary: 当前账号可用店铺
+      description: 返回 data 数组，每项包含字符串 id 和 name。商品、扫码、购物车、收藏、订单和个人统计请求使用 X-Shop-Id 请求头，未传时选择已授权的最小店铺 ID，越权返回 403。
+      responses: { "200": { $ref: "#/components/responses/Success" } }
   /me/access:
     get:
       security: [{ UserBearer: [] }]
@@ -349,7 +356,7 @@ paths:
       parameters:
         - name: status
           in: query
-          description: 按 view_status 筛选。本人未接单预订为 pending-shipment；管理员待审核为 review，已接单待跟进为 follow-up。返回 buyer_name 为下单人，status 为原始订单状态。
+          description: 按 view_status 筛选。管理员选择 all 或未传状态时不含订单审核和待跟进，需分别传 review、follow-up 查询。本人未接单预订为 pending-shipment。返回 buyer_name 为下单人，status 为原始订单状态。
           schema: { type: string, enum: [all, review, follow-up, pending-payment, pending-shipment, pending-receipt, completed, cancelled, after-sale] }
         - { name: page, in: query, schema: { type: integer } }
         - { name: pageSize, in: query, schema: { type: integer, maximum: 100 } }

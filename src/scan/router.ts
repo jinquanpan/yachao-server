@@ -33,8 +33,8 @@ scan.get("/barcodes/:barcode", async (req, res) => {
   const cachedBarcode = /^\d{13,14}$/.test(barcode) ? normalizeGtin(barcode) : barcode;
   const alternate = /^0\d{13}$/.test(cachedBarcode) ? cachedBarcode.slice(1) : barcode;
   const [[official], [submitted], [cached]] = await Promise.all([
-    db.query<DbRow[]>("SELECT id, product_no AS barcode, name, spec, price, category_id, cover_image FROM products WHERE product_no IN (?, ?) AND status = 1 AND deleted_at IS NULL ORDER BY product_no = ? DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
-    db.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image FROM scan_products WHERE barcode IN (?, ?) AND status = 'approved' ORDER BY barcode = ? DESC, id DESC LIMIT 1", [cachedBarcode, alternate, barcode]),
+    db.query<DbRow[]>("SELECT id, product_no AS barcode, name, spec, price, category_id, cover_image FROM products WHERE product_no IN (?, ?) AND shop_id = ? AND status = 1 AND deleted_at IS NULL ORDER BY product_no = ? DESC LIMIT 1", [cachedBarcode, alternate, req.shopId, barcode]),
+    db.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image FROM scan_products WHERE barcode IN (?, ?) AND shop_id = ? AND status = 'approved' ORDER BY barcode = ? DESC, id DESC LIMIT 1", [cachedBarcode, alternate, req.shopId, barcode]),
     db.query<DbRow[]>(
       "SELECT barcode, response_body FROM scan_api_cache WHERE barcode IN (?, ?) ORDER BY barcode = ? DESC LIMIT 1",
       [cachedBarcode, barcode, cachedBarcode]
@@ -54,9 +54,9 @@ scan.post("/products", userAuth, async (req, res) => {
   const userId = requireUserId(req);
   const publish = req.user?.role === "super_admin";
   const data = await transaction(async connection => {
-    const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO scan_products (barcode, name, spec, price, category_id, cover_image, status, submitted_by) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)", [input.barcode, input.name, input.spec || null, money(input.price), input.category_id ?? null, input.cover_image ?? null, userId]);
+    const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO scan_products (barcode, name, spec, price, category_id, cover_image, status, submitted_by, shop_id) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)", [input.barcode, input.name, input.spec || null, money(input.price), input.category_id ?? null, input.cover_image ?? null, userId, req.shopId]);
     if (publish) {
-      const result = await approveScan(connection, String(insert.insertId), { stock: input.stock, reviewer_id: userId });
+      const result = await approveScan(connection, String(insert.insertId), { stock: input.stock, reviewer_id: userId }, req.shopId);
       if (result.repeated) throw new AppError(409, "PRODUCT_EXISTS", "该条码已有商品，请在商品管理中修改");
     }
     const [rows] = await connection.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image, status, created_at FROM scan_products WHERE id = ?", [insert.insertId]);
@@ -68,8 +68,8 @@ scan.post("/products", userAuth, async (req, res) => {
 scan.get("/products/mine", userAuth, async (req, res) => {
   const { page, pageSize, offset } = pagination(req.query);
   const userId = requireUserId(req);
-  const [rows] = await db.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image, status, created_at, updated_at FROM scan_products WHERE submitted_by = ? ORDER BY id DESC LIMIT ? OFFSET ?", [userId, pageSize, offset]);
-  const [counts] = await db.query<DbRow[]>("SELECT COUNT(*) AS total FROM scan_products WHERE submitted_by = ?", [userId]);
+  const [rows] = await db.query<DbRow[]>("SELECT id, barcode, name, spec, price, category_id, cover_image, status, created_at, updated_at FROM scan_products WHERE submitted_by = ? AND shop_id = ? ORDER BY id DESC LIMIT ? OFFSET ?", [userId, req.shopId, pageSize, offset]);
+  const [counts] = await db.query<DbRow[]>("SELECT COUNT(*) AS total FROM scan_products WHERE submitted_by = ? AND shop_id = ?", [userId, req.shopId]);
   res.json({ data: rows.map((row) => ({ ...row, id: String(row.id), price: money(row.price) })), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
 });
 

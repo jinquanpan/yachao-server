@@ -58,7 +58,7 @@ async function loadCoupon(connection: PoolConnection, userId: string, userCoupon
   return { user_coupon_id: String(row.user_coupon_id), coupon_id: String(row.coupon_id), name: row.name, type: String(row.type), discount: fromCents(discountCents) };
 }
 
-export async function buildCheckout(connection: PoolConnection, userId: string, input: z.infer<typeof checkoutSchema>, lock: boolean) {
+export async function buildCheckout(connection: PoolConnection, userId: string, input: z.infer<typeof checkoutSchema>, lock: boolean, shopId: string) {
   let source: Array<{ cart_item_id: string | null; product_id: string; sku_id: string | null; qty: number }>;
   if (input.cart_item_ids) {
     const ids = [...new Set(input.cart_item_ids)];
@@ -75,8 +75,8 @@ export async function buildCheckout(connection: PoolConnection, userId: string, 
   for (const sourceItem of source) {
     const [rows] = await connection.query<DbRow[]>(`SELECT p.id, p.product_no, p.name, p.subtitle, p.price AS product_price, p.cover_image, p.spec,
       p.stock AS product_stock, p.status, p.deleted_at, s.id AS sku_id, s.sku_code, s.price AS sku_price, s.stock AS sku_stock, s.attributes
-      FROM products p LEFT JOIN product_skus s ON s.id = ? AND s.product_id = p.id WHERE p.id = ?${lock ? " FOR UPDATE" : ""}`,
-      [sourceItem.sku_id, sourceItem.product_id]);
+      FROM products p LEFT JOIN product_skus s ON s.id = ? AND s.product_id = p.id WHERE p.id = ? AND p.shop_id = ?${lock ? " FOR UPDATE" : ""}`,
+      [sourceItem.sku_id, sourceItem.product_id, shopId]);
     const row = rows[0];
     if (!row || Number(row.status) !== 1 || row.deleted_at !== null) throw new AppError(409, "PRODUCT_UNAVAILABLE", "商品不存在或已下架", { product_id: sourceItem.product_id });
     if (sourceItem.sku_id && row.sku_id === null) throw new AppError(409, "SKU_UNAVAILABLE", "SKU 不存在", { sku_id: sourceItem.sku_id });

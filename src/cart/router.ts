@@ -36,7 +36,7 @@ const cartSelect = `SELECT ci.*, p.name, p.subtitle, p.cover_image, p.spec, p.pr
   LEFT JOIN product_skus s ON s.id = ci.sku_id`;
 
 router.get("/", async (req, res) => {
-  const [rows] = await db.query<DbRow[]>(`${cartSelect} WHERE ci.user_id = ? ORDER BY ci.created_at DESC`, [requireUserId(req)]);
+  const [rows] = await db.query<DbRow[]>(`${cartSelect} WHERE p.shop_id = ? AND ci.user_id = ? ORDER BY ci.created_at DESC`, [req.shopId, requireUserId(req)]);
   const items = rows.map(cartItem);
   const selected = items.filter((item) => item.selected && item.valid);
   res.json({ data: { items, summary: { selected_count: selected.reduce((sum, item) => sum + item.qty, 0), total: fromCents(selected.reduce((sum, item) => sum + toCents(item.line_total), 0)) } } });
@@ -47,7 +47,7 @@ router.post("/items", async (req, res) => {
   const userId = requireUserId(req);
   const id = await transaction(async (connection) => {
     await connection.query("SELECT id FROM users WHERE id = ? FOR UPDATE", [userId]);
-    const [products] = await connection.query<DbRow[]>("SELECT id, stock, status, deleted_at FROM products WHERE id = ? FOR UPDATE", [input.product_id]);
+    const [products] = await connection.query<DbRow[]>("SELECT id, stock, status, deleted_at FROM products WHERE id = ? AND shop_id = ? FOR UPDATE", [input.product_id, req.shopId]);
     const product = products[0];
     if (!product || Number(product.status) !== 1 || product.deleted_at !== null) throw new AppError(409, "PRODUCT_UNAVAILABLE", "商品不存在或已下架");
     let stock = Number(product.stock);
@@ -66,7 +66,7 @@ router.post("/items", async (req, res) => {
     const [insert] = await connection.execute<ResultSetHeader>("INSERT INTO cart_items (user_id, product_id, sku_id, qty, selected) VALUES (?, ?, ?, ?, 1)", [userId, input.product_id, input.sku_id ?? null, input.qty]);
     return String(insert.insertId);
   });
-  const [rows] = await db.query<DbRow[]>(`${cartSelect} WHERE ci.id = ? AND ci.user_id = ?`, [id, userId]);
+  const [rows] = await db.query<DbRow[]>(`${cartSelect} WHERE ci.id = ? AND p.shop_id = ? AND ci.user_id = ?`, [id, req.shopId, userId]);
   res.status(201).json({ data: cartItem(rows[0] as DbRow) });
 });
 
@@ -75,7 +75,7 @@ router.patch("/items/:id", async (req, res) => {
   const input = parse(z.object({ qty: z.coerce.number().int().min(1).max(999).optional(), selected: z.boolean().optional() }).refine((value) => value.qty !== undefined || value.selected !== undefined), req.body);
   const userId = requireUserId(req);
   await transaction(async (connection) => {
-    const [rows] = await connection.query<DbRow[]>(`${cartSelect} WHERE ci.id = ? AND ci.user_id = ? FOR UPDATE`, [itemId, userId]);
+    const [rows] = await connection.query<DbRow[]>(`${cartSelect} WHERE ci.id = ? AND p.shop_id = ? AND ci.user_id = ? FOR UPDATE`, [itemId, req.shopId, userId]);
     const row = rows[0];
     if (!row) throw new AppError(404, "CART_ITEM_NOT_FOUND", "购物车条目不存在");
     if (input.qty !== undefined) {
@@ -89,12 +89,12 @@ router.patch("/items/:id", async (req, res) => {
     if (input.selected !== undefined) { updates.push("selected = ?"); values.push(input.selected ? 1 : 0); }
     await connection.execute(`UPDATE cart_items SET ${updates.join(", ")} WHERE id = ? AND user_id = ?`, [...values, itemId, userId]);
   });
-  const [rows] = await db.query<DbRow[]>(`${cartSelect} WHERE ci.id = ? AND ci.user_id = ?`, [itemId, userId]);
+  const [rows] = await db.query<DbRow[]>(`${cartSelect} WHERE ci.id = ? AND p.shop_id = ? AND ci.user_id = ?`, [itemId, req.shopId, userId]);
   res.json({ data: cartItem(rows[0] as DbRow) });
 });
 
 router.delete("/items/:id", async (req, res) => {
-  const [result] = await db.execute<ResultSetHeader>("DELETE FROM cart_items WHERE id = ? AND user_id = ?", [positiveId(routeParam(req.params.id)), requireUserId(req)]);
+  const [result] = await db.execute<ResultSetHeader>("DELETE FROM cart_items WHERE id = ? AND user_id = ? AND product_id IN (SELECT id FROM products WHERE shop_id = ?)", [positiveId(routeParam(req.params.id)), requireUserId(req), req.shopId]);
   if (!result.affectedRows) throw new AppError(404, "CART_ITEM_NOT_FOUND", "购物车条目不存在");
   res.status(204).send();
 });
@@ -104,14 +104,14 @@ router.patch("/selection", async (req, res) => {
   const userId = requireUserId(req);
   if (input.item_ids) {
     const placeholders = input.item_ids.map(() => "?").join(",");
-    await db.execute(`UPDATE cart_items SET selected = ? WHERE user_id = ? AND id IN (${placeholders})`, [input.selected ? 1 : 0, userId, ...input.item_ids]);
-  } else await db.execute("UPDATE cart_items SET selected = ? WHERE user_id = ?", [input.selected ? 1 : 0, userId]);
+    await db.execute(`UPDATE cart_items SET selected = ? WHERE user_id = ? AND product_id IN (SELECT id FROM products WHERE shop_id = ?) AND id IN (${placeholders})`, [input.selected ? 1 : 0, userId, req.shopId, ...input.item_ids]);
+  } else await db.execute("UPDATE cart_items SET selected = ? WHERE user_id = ? AND product_id IN (SELECT id FROM products WHERE shop_id = ?)", [input.selected ? 1 : 0, userId, req.shopId]);
   res.json({ data: { selected: input.selected, item_ids: input.item_ids ?? null } });
 });
 
 router.delete("/items", async (req, res) => {
   const selectedOnly = String(req.query.selected ?? "false") === "true";
-  await db.execute(`DELETE FROM cart_items WHERE user_id = ?${selectedOnly ? " AND selected = 1" : ""}`, [requireUserId(req)]);
+  await db.execute(`DELETE FROM cart_items WHERE user_id = ? AND product_id IN (SELECT id FROM products WHERE shop_id = ?)${selectedOnly ? " AND selected = 1" : ""}`, [requireUserId(req), req.shopId]);
   res.status(204).send();
 });
 

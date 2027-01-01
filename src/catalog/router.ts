@@ -43,7 +43,8 @@ router.get("/products", async (req, res) => {
   }), req.query);
   const { page, pageSize, offset } = pagination(query);
   const conditions = ["p.status = 1", "p.deleted_at IS NULL"];
-  const values: Array<string | number> = [];
+  conditions.push("p.shop_id = ?");
+  const values: Array<string | number> = [req.shopId];
   if (query.category) {
     conditions.push("(c.key = ? OR CAST(c.id AS CHAR) = ?)");
     values.push(query.category, query.category);
@@ -76,7 +77,7 @@ router.patch("/products/:id", userAuth, async (req, res) => {
     spec: z.string().trim().max(64).optional(), stock, expected_stock: stock
   }).strict(), req.body);
   await transaction(async connection => {
-    const [rows] = await connection.query<DbRow[]>("SELECT stock FROM products WHERE id=? AND status=1 AND deleted_at IS NULL FOR UPDATE", [id]);
+    const [rows] = await connection.query<DbRow[]>("SELECT stock FROM products WHERE id=? AND shop_id=? AND status=1 AND deleted_at IS NULL FOR UPDATE", [id, req.shopId]);
     if (!rows[0]) throw new AppError(404, "PRODUCT_NOT_FOUND", "商品不存在或已下架");
     if (Number(rows[0].stock) !== input.expected_stock) throw new AppError(409, "STOCK_CHANGED", "库存已变化，请重新查询商品");
     const [skus] = await connection.query<DbRow[]>("SELECT id FROM product_skus WHERE product_id=? LIMIT 1 FOR UPDATE", [id]);
@@ -94,7 +95,7 @@ router.patch("/products/:id", userAuth, async (req, res) => {
 
 router.get("/products/:id", optionalUserAuth, async (req, res) => {
   const id = positiveId(routeParam(req.params.id));
-  const [rows] = await db.query<DbRow[]>(`SELECT ${productSelect}, p.story, p.status FROM products p JOIN categories c ON c.id = p.category_id WHERE p.id = ? AND p.status = 1 AND p.deleted_at IS NULL`, [id]);
+  const [rows] = await db.query<DbRow[]>(`SELECT ${productSelect}, p.story, p.status FROM products p JOIN categories c ON c.id = p.category_id WHERE p.id = ? AND p.shop_id = ? AND p.status = 1 AND p.deleted_at IS NULL`, [id, req.shopId]);
   const product = rows[0];
   if (!product) throw new AppError(404, "PRODUCT_NOT_FOUND", "商品不存在或已下架");
   const [[skus], [specs], [favorites]] = await Promise.all([
@@ -111,7 +112,7 @@ router.get("/products/:id", optionalUserAuth, async (req, res) => {
   } });
 });
 
-router.get("/home", async (_req, res) => {
+router.get("/home", async (req, res) => {
   const nowCondition = "CURRENT_TIMESTAMP BETWEEN valid_from AND valid_to";
   const [[banners], categories, [items]] = await Promise.all([
     db.query<DbRow[]>(`SELECT id, title, image_url, link_url, position, sort FROM banners WHERE ${nowCondition} ORDER BY sort ASC, id DESC`),
@@ -121,7 +122,7 @@ router.get("/home", async (_req, res) => {
       JOIN recommend_items ri ON ri.position_id = rp.id AND CURRENT_TIMESTAMP BETWEEN ri.valid_from AND ri.valid_to
       JOIN products p ON p.id = ri.product_id AND p.status = 1 AND p.deleted_at IS NULL
       JOIN categories c ON c.id = p.category_id
-      WHERE rp.status = 1 ORDER BY rp.id, ri.sort, ri.id`)
+      WHERE rp.status = 1 AND p.shop_id = ? ORDER BY rp.id, ri.sort, ri.id`, [req.shopId])
   ]);
   const grouped = new Map<string, { id: string; code: unknown; description: unknown; products: unknown[] }>();
   for (const row of items) {

@@ -8,7 +8,7 @@ export const views = [...ORDER_STATUSES, "review", "follow-up"] as const;
 export const assigned = `EXISTS (SELECT 1 FROM order_status_log l WHERE l.order_id = o.id
   AND l.from_status = 'pending-payment' AND l.to_status = 'pending-receipt' AND l.operator_id = ?)`;
 
-export function visibleOrders(userId: string, admin: boolean) {
+export function visibleOrders(userId: string, admin: boolean, shopId: string) {
   const scope = admin ? `o.user_id = ? OR (o.status = 'pending-payment' AND o.payment_id IS NULL)
     OR (o.status IN ('pending-receipt','completed') AND ${assigned})` : "o.user_id = ?";
   const sql = `SELECT o.*, o.user_id = ? AS is_buyer,
@@ -17,12 +17,12 @@ export function visibleOrders(userId: string, admin: boolean) {
          WHEN o.user_id <> ? AND o.status = 'pending-receipt' THEN 'follow-up'
          WHEN o.status = 'pending-payment' AND o.payment_id IS NULL THEN 'pending-shipment'
          ELSE o.status END AS view_status
-    FROM orders o JOIN users u ON u.id = o.user_id WHERE (${scope})`;
-  return { sql, values: Array<string>(admin ? 5 : 4).fill(userId) };
+    FROM orders o JOIN users u ON u.id = o.user_id WHERE o.shop_id = ? AND (${scope})`;
+  return { sql, values: [userId, userId, userId, shopId, userId, ...(admin ? [userId] : [])] };
 }
 
-export async function orderCounts(userId: string, admin: boolean) {
-  const { sql, values } = visibleOrders(userId, admin);
+export async function orderCounts(userId: string, admin: boolean, shopId: string) {
+  const { sql, values } = visibleOrders(userId, admin, shopId);
   const [rows] = await db.query<DbRow[]>(`SELECT view_status, COUNT(*) AS total FROM (${sql}) v GROUP BY view_status`, values);
   const counts = Object.fromEntries(views.map(status => [status, 0]));
   for (const row of rows) counts[String(row.view_status)] = Number(row.total);

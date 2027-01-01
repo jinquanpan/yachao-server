@@ -22,7 +22,7 @@ checkoutRouter.post("/preview", async (req, res) => {
   const input = parse(checkoutSchema, req.body);
   const connection = await db.getConnection();
   try {
-    const checkout = await buildCheckout(connection, requireUserId(req), input, false);
+    const checkout = await buildCheckout(connection, requireUserId(req), input, false, req.shopId);
     const [available] = await connection.query<DbRow[]>(`SELECT uc.id AS user_coupon_id, c.id AS coupon_id, c.name, c.type, c.amount, c.min_spend, c.discount, uc.expire_at
       FROM user_coupons uc JOIN coupons c ON c.id = uc.coupon_id
       WHERE uc.user_id = ? AND uc.status = 'unused' AND uc.expire_at > CURRENT_TIMESTAMP
@@ -39,7 +39,7 @@ router.post("/", async (req, res) => {
   const key = String(req.headers["idempotency-key"] ?? "").trim();
   if (!key || key.length > 128) throw new AppError(400, "IDEMPOTENCY_KEY_REQUIRED", "必须提供有效的 Idempotency-Key 请求头");
   const userId = requireUserId(req);
-  const hash = requestHash(input);
+  const hash = requestHash(req.shopId === "1" ? input : { ...input, shop_id: req.shopId });
   const result = await transaction(async (connection) => {
     const [insertKey] = await connection.execute<ResultSetHeader>(`INSERT IGNORE INTO idempotency_requests
       (user_id, scope, idempotency_key, request_hash, expire_at) VALUES (?, 'create-order', ?, ?, DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 24 HOUR))`, [userId, key, hash]);
@@ -52,14 +52,14 @@ router.post("/", async (req, res) => {
       throw new AppError(409, "REQUEST_IN_PROGRESS", "相同请求正在处理中，请稍后重试");
     }
 
-    const checkout = await buildCheckout(connection, userId, input, true);
+    const checkout = await buildCheckout(connection, userId, input, true, req.shopId);
     if (!checkout.address) throw new AppError(400, "ADDRESS_REQUIRED", "请选择收货地址");
     const orderNo = orderNumber();
     const addressSnapshot = { consignee: checkout.address.consignee, phone: checkout.address.phone, province: checkout.address.province, city: checkout.address.city, district: checkout.address.district, detail: checkout.address.detail, tag: checkout.address.tag };
     const [orderInsert] = await connection.execute<ResultSetHeader>(`INSERT INTO orders
-      (order_no, user_id, status, total, discount, pay_amount, address_snapshot, coupon_id, remark)
-      VALUES (?, ?, 'pending-payment', ?, ?, ?, ?, ?, ?)`,
-      [orderNo, userId, checkout.summary.subtotal, checkout.summary.discount, checkout.summary.pay_amount, JSON.stringify(addressSnapshot), checkout.coupon?.coupon_id ?? null, input.remark ?? null]);
+      (order_no, user_id, status, total, discount, pay_amount, address_snapshot, coupon_id, remark, shop_id)
+      VALUES (?, ?, 'pending-payment', ?, ?, ?, ?, ?, ?, ?)`,
+      [orderNo, userId, checkout.summary.subtotal, checkout.summary.discount, checkout.summary.pay_amount, JSON.stringify(addressSnapshot), checkout.coupon?.coupon_id ?? null, input.remark ?? null, req.shopId]);
     const orderId = String(orderInsert.insertId);
     for (const line of checkout.lines) {
       await connection.execute(`INSERT INTO order_items (order_id, product_id, sku_id, product_snapshot, sku_snapshot, price, qty)
@@ -76,12 +76,12 @@ router.post("/", async (req, res) => {
     await connection.execute("UPDATE idempotency_requests SET resource_id = ? WHERE id = ?", [orderNo, record.id]);
     return { order_no: orderNo, repeated: false };
   });
-  const order = await orderDetail(userId, result.order_no);
+  const order = await orderDetail(userId, result.order_no, req.shopId);
   res.status(result.repeated ? 200 : 201).json({ data: order });
 });
 
 router.get("/counts", async (req, res) => {
-  const counts = await orderCounts(requireUserId(req), req.user?.role === "super_admin");
+  const counts = await orderCounts(requireUserId(req), req.user?.role === "super_admin", req.shopId);
   res.json({ data: counts });
 });
 
@@ -89,11 +89,13 @@ router.get("/", async (req, res) => {
   const query = parse(z.object({ status: z.enum([...views, "all"]).optional(), page: z.coerce.number().int().positive().optional(), pageSize: z.coerce.number().int().positive().max(100).optional() }), req.query);
   const { page, pageSize, offset } = pagination(query);
   const userId = requireUserId(req);
-  const { sql, values } = visibleOrders(userId, req.user?.role === "super_admin");
+  const { sql, values } = visibleOrders(userId, req.user?.role === "super_admin", req.shopId);
   let source = `FROM (${sql}) v`;
   if (query.status && query.status !== "all") {
     source += " WHERE view_status = ?";
     values.push(query.status);
+  } else if (req.user?.role === "super_admin") {
+    source += " WHERE view_status NOT IN ('review', 'follow-up')";
   }
   const [orders] = await db.query<DbRow[]>(`SELECT * ${source} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...values, pageSize, offset]);
   const [counts] = await db.query<DbRow[]>(`SELECT COUNT(*) AS total ${source}`, values);
@@ -105,14 +107,14 @@ router.get("/", async (req, res) => {
   res.json({ data: orders.map((order) => formatOrder(order, byOrder.get(String(order.id)) ?? [])), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
 });
 
-router.get("/:orderNo", async (req, res) => res.json({ data: await orderDetail(requireUserId(req), routeParam(req.params.orderNo), req.user?.role === "super_admin") }));
+router.get("/:orderNo", async (req, res) => res.json({ data: await orderDetail(requireUserId(req), routeParam(req.params.orderNo), req.shopId, req.user?.role === "super_admin") }));
 
 router.post("/:orderNo/approve", async (req, res) => {
   const userId = requireUserId(req);
   if (req.user?.role !== "super_admin") throw new AppError(403, "FORBIDDEN", "仅管理员可审核");
   const orderNo = routeParam(req.params.orderNo);
   await transaction(async connection => {
-    const [rows] = await connection.query<DbRow[]>("SELECT id, user_id, status, payment_id FROM orders WHERE order_no = ? FOR UPDATE", [orderNo]);
+    const [rows] = await connection.query<DbRow[]>("SELECT id, user_id, status, payment_id FROM orders WHERE order_no = ? AND shop_id = ? FOR UPDATE", [orderNo, req.shopId]);
     const order = rows[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
     if (String(order.user_id) === userId) throw new AppError(403, "FORBIDDEN", "不能审核自己的订单");
@@ -120,7 +122,7 @@ router.post("/:orderNo/approve", async (req, res) => {
     await connection.execute("UPDATE orders SET status = 'pending-receipt', shipped_at = CURRENT_TIMESTAMP WHERE id = ?", [order.id]);
     await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-payment', 'pending-receipt', ?, '预订审核通过')", [order.id, userId]);
   });
-  res.json({ data: await orderDetail(userId, orderNo, true) });
+  res.json({ data: await orderDetail(userId, orderNo, req.shopId, true) });
 });
 
 router.post("/:orderNo/cancel", async (req, res) => {
@@ -128,7 +130,7 @@ router.post("/:orderNo/cancel", async (req, res) => {
   const orderNo = routeParam(req.params.orderNo);
   const reason = parse(z.object({ reason: z.string().trim().max(255).optional() }), req.body).reason;
   await transaction(async (connection) => {
-    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? FOR UPDATE", [orderNo, userId]);
+    const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? AND shop_id = ? FOR UPDATE", [orderNo, userId, req.shopId]);
     const order = orders[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
     if (order.status !== "pending-payment") throw new AppError(409, "INVALID_ORDER_STATUS", "只有待付款订单可以取消");
@@ -141,7 +143,7 @@ router.post("/:orderNo/cancel", async (req, res) => {
     await connection.execute("UPDATE orders SET status = 'cancelled' WHERE id = ?", [order.id]);
     await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-payment', 'cancelled', ?, ?)", [order.id, userId, reason ?? "用户取消订单"]);
   });
-  res.json({ data: await orderDetail(userId, orderNo) });
+  res.json({ data: await orderDetail(userId, orderNo, req.shopId) });
 });
 
 router.post("/:orderNo/confirm-receipt", async (req, res) => {
@@ -149,22 +151,22 @@ router.post("/:orderNo/confirm-receipt", async (req, res) => {
   const orderNo = routeParam(req.params.orderNo);
   const admin = req.user?.role === "super_admin";
   await transaction(async (connection) => {
-    const [orders] = await connection.query<DbRow[]>(`SELECT o.* FROM orders o WHERE o.order_no = ? AND (o.user_id = ? OR (? = 1 AND ${assigned})) FOR UPDATE`, [orderNo, userId, Number(admin), userId]);
+    const [orders] = await connection.query<DbRow[]>(`SELECT o.* FROM orders o WHERE o.order_no = ? AND o.shop_id = ? AND (o.user_id = ? OR (? = 1 AND ${assigned})) FOR UPDATE`, [orderNo, req.shopId, userId, Number(admin), userId]);
     const order = orders[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
     if (order.status !== "pending-receipt") throw new AppError(409, "INVALID_ORDER_STATUS", "只有待收货订单可以确认收货");
     await connection.execute("UPDATE orders SET status = 'completed', received_at = CURRENT_TIMESTAMP WHERE id = ?", [order.id]);
     await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-receipt', 'completed', ?, ?)", [order.id, userId, String(order.user_id) === userId ? "用户确认收货" : "管理员完成跟进"]);
   });
-  res.json({ data: await orderDetail(userId, orderNo, admin) });
+  res.json({ data: await orderDetail(userId, orderNo, req.shopId, admin) });
 });
 
 function formatOrder(order: DbRow, items: DbRow[]) {
   return { ...order, id: String(order.id), user_id: undefined, total: money(order.total), discount: money(order.discount), pay_amount: money(order.pay_amount), address_snapshot: jsonValue(order.address_snapshot, {}), items: items.map((item) => ({ ...item, id: String(item.id), order_id: undefined, product_id: String(item.product_id), sku_id: item.sku_id === null ? null : String(item.sku_id), price: money(item.price), product_snapshot: jsonValue(item.product_snapshot, {}), sku_snapshot: jsonValue(item.sku_snapshot, null) })) };
 }
 
-async function orderDetail(userId: string, orderNo: string, admin = false) {
-  const { sql, values } = visibleOrders(userId, admin);
+async function orderDetail(userId: string, orderNo: string, shopId: string, admin = false) {
+  const { sql, values } = visibleOrders(userId, admin, shopId);
   const [orders] = await db.query<DbRow[]>(sql + " AND o.order_no = ?", [...values, orderNo]);
   const order = orders[0];
   if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
