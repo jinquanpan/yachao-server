@@ -10,6 +10,41 @@ import { transaction } from "../lib/transaction.js";
 
 const router = Router();
 router.use(userAuth);
+router.get("/places", async (req, res) => {
+  const keywords = parse(z.string().trim().min(1).max(80), req.query.keywords);
+  const response = await amap("place/text", { keywords, offset: "10" });
+  const result = await response.json();
+  if (result.status !== "1" || !Array.isArray(result.pois))
+    throw new AppError(502, "AMAP_SEARCH", "地点搜索失败，请手动填写");
+  const value = (s: unknown) => typeof s === "string" ? s : "";
+  res.json({ data: result.pois.map((p: Record<string, unknown>) => ({
+    name: value(p.name), province: value(p.pname), city: value(p.cityname) || value(p.pname),
+    district: value(p.adname), street: value(p.address), location: value(p.location)
+  })) });
+});
+
+router.get("/map", async (req, res) => {
+  const location = parse(z.string().max(32).regex(/^-?\d{1,3}(\.\d+)?,-?\d{1,2}(\.\d+)?$/), req.query.location);
+  const response = await amap("staticmap", { location, zoom: "16", size: "640*380", markers: "large,0x173BF6,A:" + location });
+  if (!response.headers.get("content-type")?.startsWith("image/png"))
+    throw new AppError(502, "AMAP_IMAGE", "地图暂不可用");
+  res.json({ data: "data:image/png;base64," + Buffer.from(await response.arrayBuffer()).toString("base64") });
+});
+
+async function amap(path: string, params: Record<string, string>) {
+  const key = process.env.AMAP_WEB_KEY;
+  if (!key) throw new AppError(503, "AMAP_CONFIG", "地图服务尚未配置");
+  try {
+    const query = new URLSearchParams({ ...params, key });
+    const response = await fetch("https://restapi.amap.com/v3/" + path + "?" + query, {
+      signal: AbortSignal.timeout(7000), redirect: "error"
+    });
+    if (response.ok) return response;
+  } catch {
+    // Do not propagate upstream URLs containing the service key.
+  }
+  throw new AppError(502, "AMAP_UNAVAILABLE", "地图服务暂不可用");
+}
 const publicAddress = (row: DbRow) => ({ ...row, id: String(row.id), user_id: undefined, is_default: Boolean(row.is_default) });
 const addressFields = {
   consignee: z.string().trim().min(1).max(32), phone: z.string().regex(/^1\d{10}$/),
