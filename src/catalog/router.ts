@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
-import { optionalUserAuth } from "../auth/middleware.js";
+import { optionalUserAuth, userAuth } from "../auth/middleware.js";
+import { transaction } from "../lib/transaction.js";
 import { db } from "../db.js";
 import type { DbRow } from "../domain/types.js";
 import { AppError } from "../errors.js";
@@ -60,6 +61,35 @@ router.get("/products", async (req, res) => {
   const [rows] = await db.query<DbRow[]>(`SELECT ${productSelect} FROM products p JOIN categories c ON c.id = p.category_id WHERE ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`, [...values, pageSize, offset]);
   const [counts] = await db.query<DbRow[]>(`SELECT COUNT(*) AS total FROM products p JOIN categories c ON c.id = p.category_id WHERE ${where}`, values);
   res.json({ data: rows.map(productSummary), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
+});
+
+const stock = z.number().int().min(0).max(2147483647);
+router.patch("/products/:id", userAuth, async (req, res) => {
+  const user = req.user;
+  if (user?.role !== "super_admin") throw new AppError(403, "FORBIDDEN", "仅管理员可修改商品");
+  const id = positiveId(routeParam(req.params.id));
+  const input = parse(z.object({
+    name: z.string().trim().min(1).max(128),
+    price: z.string().regex(/^\d{1,8}(\.\d{1,2})?$/).refine(v => Number(v) > 0),
+    category_id: z.coerce.number().int().positive(),
+    cover_image: z.string().max(255).url().regex(/^https?:\/\//i).optional(),
+    stock, expected_stock: stock
+  }).strict(), req.body);
+  await transaction(async connection => {
+    const [rows] = await connection.query<DbRow[]>("SELECT stock FROM products WHERE id=? AND status=1 AND deleted_at IS NULL FOR UPDATE", [id]);
+    if (!rows[0]) throw new AppError(404, "PRODUCT_NOT_FOUND", "商品不存在或已下架");
+    if (Number(rows[0].stock) !== input.expected_stock) throw new AppError(409, "STOCK_CHANGED", "库存已变化，请重新查询商品");
+    const [skus] = await connection.query<DbRow[]>("SELECT id FROM product_skus WHERE product_id=? LIMIT 1 FOR UPDATE", [id]);
+    if (skus.length) throw new AppError(409, "SKU_REQUIRED", "多规格商品需单独管理规格");
+    const [categories] = await connection.query<DbRow[]>("SELECT id FROM categories WHERE id=?", [input.category_id]);
+    if (!categories.length) throw new AppError(400, "INVALID_CATEGORY", "商品分类不存在");
+    await connection.execute("UPDATE products SET name=?,price=?,category_id=?,cover_image=COALESCE(?,cover_image),stock=? WHERE id=?",
+      [input.name, input.price, input.category_id, input.cover_image ?? null, input.stock, id]);
+    const delta = input.stock - input.expected_stock;
+    if (delta) await connection.execute("INSERT INTO stock_records (product_id,change_type,change_qty,balance,biz_type,operator_id) VALUES (?,?,?,?,?,?)",
+      [id, delta > 0 ? "in" : "out", Math.abs(delta), input.stock, "product-edit", user.id]);
+  });
+  res.json({ data: { id } });
 });
 
 router.get("/products/:id", optionalUserAuth, async (req, res) => {

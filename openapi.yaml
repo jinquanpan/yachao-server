@@ -215,6 +215,29 @@ paths:
         - { name: sort, in: query, schema: { type: string, enum: [newest, sales, price_asc, price_desc] } }
       responses: { "200": { $ref: "#/components/responses/List" } }
   /products/{id}:
+    patch:
+      tags: [Catalog]
+      summary: 管理员修改已上架的单规格商品
+      security: [{ UserBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, price, category_id, stock, expected_stock]
+              properties:
+                name: { type: string, maxLength: 128 }
+                price: { type: string }
+                category_id: { type: string }
+                cover_image: { type: string, format: uri }
+                stock: { type: integer, minimum: 0 }
+                expected_stock: { type: integer, minimum: 0, description: 查询时的原库存 }
+      responses:
+        "200": { $ref: "#/components/responses/Success" }
+        "403": { description: 仅管理员可操作 }
+        "409": { description: 库存已变化或商品包含多个规格 }
     get:
       tags: [Catalog]
       summary: 商品、SKU、规格及收藏状态
