@@ -5,7 +5,7 @@ import { userAuth } from "../auth/middleware.js";
 import { jsonValue, money } from "../catalog/format.js";
 import { db } from "../db.js";
 import type { DbRow } from "../domain/types.js";
-import { assigned, orderCounts, views, visibleOrders } from "./visibility.js";
+import { assigned, orderCounts, shippingQueue, views, visibleOrders } from "./visibility.js";
 import { AppError } from "../errors.js";
 import { requestHash } from "../lib/crypto.js";
 import { pagination, parse, requireUserId, routeParam } from "../lib/http.js";
@@ -76,7 +76,7 @@ router.post("/", async (req, res) => {
     await connection.execute("UPDATE idempotency_requests SET resource_id = ? WHERE id = ?", [orderNo, record.id]);
     return { order_no: orderNo, repeated: false };
   });
-  const order = await orderDetail(userId, result.order_no, req.shopId);
+  const order = await orderDetail(userId, result.order_no, req.shopId, req.user?.role === "super_admin");
   res.status(result.repeated ? 200 : 201).json({ data: order });
 });
 
@@ -91,7 +91,11 @@ router.get("/", async (req, res) => {
   const userId = requireUserId(req);
   const { sql, values } = visibleOrders(userId, req.user?.role === "super_admin", req.shopId);
   let source = `FROM (${sql}) v`;
-  if (query.status && query.status !== "all") {
+  const shipping = req.user?.role === "super_admin" && (query.status === "pending-shipment" || query.status === "follow-up");
+  if (shipping) {
+    source += " WHERE " + shippingQueue;
+    values.push(userId);
+  } else if (query.status && query.status !== "all") {
     source += " WHERE view_status = ?";
     values.push(query.status);
   } else if (req.user?.role === "super_admin") {
@@ -100,6 +104,7 @@ router.get("/", async (req, res) => {
   const [orders] = await db.query<DbRow[]>(`SELECT * ${source} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...values, pageSize, offset]);
   const [counts] = await db.query<DbRow[]>(`SELECT COUNT(*) AS total ${source}`, values);
   const ids = orders.map((order) => String(order.id));
+  if (shipping) for (const order of orders) order.view_status = query.status;
   let items: DbRow[] = [];
   if (ids.length) [items] = await db.query<DbRow[]>(`SELECT * FROM order_items WHERE order_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`, ids);
   const byOrder = new Map<string, DbRow[]>();
@@ -117,7 +122,6 @@ router.post("/:orderNo/approve", async (req, res) => {
     const [rows] = await connection.query<DbRow[]>("SELECT id, user_id, status, payment_id FROM orders WHERE order_no = ? AND shop_id = ? FOR UPDATE", [orderNo, req.shopId]);
     const order = rows[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
-    if (String(order.user_id) === userId) throw new AppError(403, "FORBIDDEN", "不能审核自己的订单");
     if (order.status !== "pending-payment" || order.payment_id != null) throw new AppError(409, "INVALID_ORDER_STATUS", "订单已被接单或状态已变化");
     await connection.execute("UPDATE orders SET status = 'pending-receipt', shipped_at = CURRENT_TIMESTAMP WHERE id = ?", [order.id]);
     await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-payment', 'pending-receipt', ?, '预订审核通过')", [order.id, userId]);

@@ -356,7 +356,7 @@ paths:
       parameters:
         - name: status
           in: query
-          description: 按 view_status 筛选。管理员选择 all 或未传状态时不含订单审核和待跟进，需分别传 review、follow-up 查询。本人未接单预订为 pending-shipment。返回 buyer_name 为下单人，status 为原始订单状态。
+          description: 管理员 review 包含同店所有未审核预订（含本人），pending-shipment 和 follow-up 仅查询本人审核通过且未完成的预订。普通用户 pending-shipment 为本人未审核预订。status 为原始状态。
           schema: { type: string, enum: [all, review, follow-up, pending-payment, pending-shipment, pending-receipt, completed, cancelled, after-sale] }
         - { name: page, in: query, schema: { type: integer } }
         - { name: pageSize, in: query, schema: { type: integer, maximum: 100 } }
@@ -379,7 +379,7 @@ paths:
       tags: [Orders]
       security: [{ UserBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/OrderNo" }]
-      summary: 管理员审核通过并接单，不允许自审
+      summary: 管理员审核通过并接单，允许审核本人在当前店铺的预订
       responses: { "200": { $ref: "#/components/responses/Success" }, "403": { $ref: "#/components/responses/Error" }, "409": { $ref: "#/components/responses/Error" } }
   /orders/{orderNo}/cancel:
     post:
