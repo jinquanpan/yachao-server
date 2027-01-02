@@ -109,7 +109,10 @@ router.get("/", async (req, res) => {
   if (ids.length) [items] = await db.query<DbRow[]>(`SELECT * FROM order_items WHERE order_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`, ids);
   const byOrder = new Map<string, DbRow[]>();
   for (const item of items) byOrder.set(String(item.order_id), [...(byOrder.get(String(item.order_id)) ?? []), item]);
-  res.json({ data: orders.map((order) => formatOrder(order, byOrder.get(String(order.id)) ?? [])), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
+  res.json({ data: orders.map((order) => ({
+    ...formatOrder(order, byOrder.get(String(order.id)) ?? []),
+    can_cancel: !administrative && Number(order.is_buyer) === 1 && canCancelReservation(order)
+  })), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
 });
 
 router.get("/:orderNo", async (req, res) => {
@@ -140,7 +143,7 @@ router.post("/:orderNo/cancel", async (req, res) => {
     const [orders] = await connection.query<DbRow[]>("SELECT * FROM orders WHERE order_no = ? AND user_id = ? AND shop_id = ? FOR UPDATE", [orderNo, userId, req.shopId]);
     const order = orders[0];
     if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
-    if (order.status !== "pending-payment") throw new AppError(409, "INVALID_ORDER_STATUS", "只有待付款订单可以取消");
+    if (!canCancelReservation(order)) throw new AppError(409, "INVALID_ORDER_STATUS", "当前订单不可取消");
     const [items] = await connection.query<DbRow[]>("SELECT * FROM order_items WHERE order_id = ? FOR UPDATE", [order.id]);
     for (const item of items) {
       const line: CheckoutLine = { cart_item_id: null, product_id: String(item.product_id), sku_id: item.sku_id === null ? null : String(item.sku_id), qty: Number(item.qty), price: String(item.price), stock: 0, product_snapshot: {}, sku_snapshot: null };
@@ -148,7 +151,7 @@ router.post("/:orderNo/cancel", async (req, res) => {
     }
     await connection.execute("UPDATE user_coupons SET status = 'unused', used_order_id = NULL WHERE user_id = ? AND used_order_id = ? AND status = 'used'", [userId, orderNo]);
     await connection.execute("UPDATE orders SET status = 'cancelled' WHERE id = ?", [order.id]);
-    await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, 'pending-payment', 'cancelled', ?, ?)", [order.id, userId, reason ?? "用户取消订单"]);
+    await connection.execute("INSERT INTO order_status_log (order_id, from_status, to_status, operator_id, remark) VALUES (?, ?, 'cancelled', ?, ?)", [order.id, order.status, userId, reason ?? "用户取消订单"]);
   });
   res.json({ data: await orderDetail(userId, orderNo, req.shopId) });
 });
@@ -172,6 +175,11 @@ function formatOrder(order: DbRow, items: DbRow[]) {
   return { ...order, id: String(order.id), user_id: undefined, total: money(order.total), discount: money(order.discount), pay_amount: money(order.pay_amount), address_snapshot: jsonValue(order.address_snapshot, {}), items: items.map((item) => ({ ...item, id: String(item.id), order_id: undefined, product_id: String(item.product_id), sku_id: item.sku_id === null ? null : String(item.sku_id), price: money(item.price), product_snapshot: jsonValue(item.product_snapshot, {}), sku_snapshot: jsonValue(item.sku_snapshot, null) })) };
 }
 
+function canCancelReservation(order: DbRow): boolean {
+  return (order.status === "pending-payment" || order.status === "pending-receipt")
+    && order.payment_id == null && order.paid_at == null;
+}
+
 async function orderDetail(userId: string, orderNo: string, shopId: string, admin = false, view = "") {
   const { sql, values } = visibleOrders(userId, admin, shopId);
   const queue = admin && view === "review" ? reviewQueue : admin && view === "follow-up" ? followQueue : "";
@@ -181,6 +189,7 @@ async function orderDetail(userId: string, orderNo: string, shopId: string, admi
   const order = orders[0];
   if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
   if (order.in_queue) order.view_status = view;
+  const canCancel = Number(order.is_buyer) === 1 && !queue && canCancelReservation(order);
   delete order.in_queue;
   const [[items], [logs], [payments], [refunds]] = await Promise.all([
     db.query<DbRow[]>("SELECT * FROM order_items WHERE order_id = ? ORDER BY id", [order.id]),
@@ -188,7 +197,7 @@ async function orderDetail(userId: string, orderNo: string, shopId: string, admi
     db.query<DbRow[]>("SELECT payment_no, channel, amount, status, trade_no, paid_at, created_at FROM payments WHERE order_id = ?", [order.id]),
     db.query<DbRow[]>("SELECT refund_no, amount, reason, status, processed_at, created_at FROM refunds WHERE order_id = ? ORDER BY id DESC", [order.id])
   ]);
-  return { ...formatOrder(order, items), status_logs: logs, payments: payments.map((row) => ({ ...row, amount: money(row.amount) })), refunds: refunds.map((row) => ({ ...row, amount: money(row.amount) })) };
+  return { ...formatOrder(order, items), can_cancel: canCancel, status_logs: logs, payments: payments.map((row) => ({ ...row, amount: money(row.amount) })), refunds: refunds.map((row) => ({ ...row, amount: money(row.amount) })) };
 }
 
 export { checkoutRouter, router as ordersRouter, orderDetail };
