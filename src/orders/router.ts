@@ -5,7 +5,7 @@ import { userAuth } from "../auth/middleware.js";
 import { jsonValue, money } from "../catalog/format.js";
 import { db } from "../db.js";
 import type { DbRow } from "../domain/types.js";
-import { assigned, orderCounts, shippingQueue, views, visibleOrders } from "./visibility.js";
+import { assigned, orderCounts, reviewQueue, followQueue, views, visibleOrders } from "./visibility.js";
 import { AppError } from "../errors.js";
 import { requestHash } from "../lib/crypto.js";
 import { pagination, parse, requireUserId, routeParam } from "../lib/http.js";
@@ -91,10 +91,10 @@ router.get("/", async (req, res) => {
   const userId = requireUserId(req);
   const { sql, values } = visibleOrders(userId, req.user?.role === "super_admin", req.shopId);
   let source = `FROM (${sql}) v`;
-  const shipping = req.user?.role === "super_admin" && (query.status === "pending-shipment" || query.status === "follow-up");
-  if (shipping) {
-    source += " WHERE " + shippingQueue;
-    values.push(userId);
+  const administrative = req.user?.role === "super_admin" && (query.status === "review" || query.status === "follow-up");
+  if (administrative) {
+    source += " WHERE " + (query.status === "review" ? reviewQueue : followQueue);
+    if (query.status === "follow-up") values.push(userId);
   } else if (query.status && query.status !== "all") {
     source += " WHERE view_status = ?";
     values.push(query.status);
@@ -104,7 +104,7 @@ router.get("/", async (req, res) => {
   const [orders] = await db.query<DbRow[]>(`SELECT * ${source} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, [...values, pageSize, offset]);
   const [counts] = await db.query<DbRow[]>(`SELECT COUNT(*) AS total ${source}`, values);
   const ids = orders.map((order) => String(order.id));
-  if (shipping) for (const order of orders) order.view_status = query.status;
+  if (administrative) for (const order of orders) order.view_status = query.status;
   let items: DbRow[] = [];
   if (ids.length) [items] = await db.query<DbRow[]>(`SELECT * FROM order_items WHERE order_id IN (${ids.map(() => "?").join(",")}) ORDER BY id`, ids);
   const byOrder = new Map<string, DbRow[]>();
@@ -112,7 +112,10 @@ router.get("/", async (req, res) => {
   res.json({ data: orders.map((order) => formatOrder(order, byOrder.get(String(order.id)) ?? [])), meta: { page, pageSize, total: Number(counts[0]?.total ?? 0) } });
 });
 
-router.get("/:orderNo", async (req, res) => res.json({ data: await orderDetail(requireUserId(req), routeParam(req.params.orderNo), req.shopId, req.user?.role === "super_admin") }));
+router.get("/:orderNo", async (req, res) => {
+  const view = req.query.view === "review" || req.query.view === "follow-up" ? req.query.view : "";
+  res.json({ data: await orderDetail(requireUserId(req), routeParam(req.params.orderNo), req.shopId, req.user?.role === "super_admin", view) });
+});
 
 router.post("/:orderNo/approve", async (req, res) => {
   const userId = requireUserId(req);
@@ -169,11 +172,16 @@ function formatOrder(order: DbRow, items: DbRow[]) {
   return { ...order, id: String(order.id), user_id: undefined, total: money(order.total), discount: money(order.discount), pay_amount: money(order.pay_amount), address_snapshot: jsonValue(order.address_snapshot, {}), items: items.map((item) => ({ ...item, id: String(item.id), order_id: undefined, product_id: String(item.product_id), sku_id: item.sku_id === null ? null : String(item.sku_id), price: money(item.price), product_snapshot: jsonValue(item.product_snapshot, {}), sku_snapshot: jsonValue(item.sku_snapshot, null) })) };
 }
 
-async function orderDetail(userId: string, orderNo: string, shopId: string, admin = false) {
+async function orderDetail(userId: string, orderNo: string, shopId: string, admin = false, view = "") {
   const { sql, values } = visibleOrders(userId, admin, shopId);
-  const [orders] = await db.query<DbRow[]>(sql + " AND o.order_no = ?", [...values, orderNo]);
+  const queue = admin && view === "review" ? reviewQueue : admin && view === "follow-up" ? followQueue : "";
+  const [orders] = await db.query<DbRow[]>(queue
+    ? `SELECT v.*, (${queue}) AS in_queue FROM (${sql}) v WHERE v.order_no = ?`
+    : sql + " AND o.order_no = ?", [...(queue === followQueue ? [userId] : []), ...values, orderNo]);
   const order = orders[0];
   if (!order) throw new AppError(404, "ORDER_NOT_FOUND", "订单不存在");
+  if (order.in_queue) order.view_status = view;
+  delete order.in_queue;
   const [[items], [logs], [payments], [refunds]] = await Promise.all([
     db.query<DbRow[]>("SELECT * FROM order_items WHERE order_id = ? ORDER BY id", [order.id]),
     db.query<DbRow[]>("SELECT from_status, to_status, remark, created_at FROM order_status_log WHERE order_id = ? ORDER BY id", [order.id]),

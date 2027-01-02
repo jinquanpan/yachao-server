@@ -14,28 +14,27 @@ export function visibleOrders(userId: string, admin: boolean, shopId: string) {
     OR (o.status IN ('pending-receipt','completed') AND ${assigned})` : "o.user_id = ?";
   const sql = `SELECT o.*, o.user_id = ? AS is_buyer,
     COALESCE(NULLIF(u.nickname,''), NULLIF(u.username,''), CONCAT('用户',o.user_id)) AS buyer_name,
-    CASE WHEN ? = 'admin' AND o.status = 'pending-payment' AND o.payment_id IS NULL THEN 'review'
+    CASE WHEN o.user_id <> ? AND o.status = 'pending-payment' AND o.payment_id IS NULL THEN 'review'
          WHEN o.user_id <> ? AND o.status = 'pending-receipt' THEN 'follow-up'
          WHEN o.status = 'pending-payment' AND o.payment_id IS NULL THEN 'pending-shipment'
          ELSE o.status END AS view_status
     FROM orders o JOIN users u ON u.id = o.user_id WHERE o.shop_id = ? AND (${scope})`;
-  return { sql, values: [userId, admin ? "admin" : "buyer", userId, shopId, userId, ...(admin ? [userId] : [])] };
+  return { sql, values: [userId, userId, userId, shopId, userId, ...(admin ? [userId] : [])] };
 }
 
-// Approval moves the buyer directly to receipt. The approver's shipping queue
-// overlaps that buyer view when an administrator approves their own order.
-export const shippingQueue = `v.status = 'pending-receipt' AND ${assignedTo("v")}`;
+// Administrative queues can overlap the buyer's own orders.
+export const reviewQueue = "v.status = 'pending-payment' AND v.payment_id IS NULL";
+export const followQueue = `v.status = 'pending-receipt' AND ${assignedTo("v")}`;
 
 export async function orderCounts(userId: string, admin: boolean, shopId: string) {
   const { sql, values } = visibleOrders(userId, admin, shopId);
-  const extra = admin ? `, SUM(CASE WHEN ${shippingQueue} THEN 1 ELSE 0 END) AS shipping` : "";
+  const extra = admin ? `, SUM(${reviewQueue}) AS reviews, SUM(${followQueue}) AS following_count` : "";
   const [rows] = await db.query<DbRow[]>(`SELECT view_status, COUNT(*) AS total ${extra} FROM (${sql}) v GROUP BY view_status`, admin ? [userId, ...values] : values);
   const counts = Object.fromEntries(views.map(status => [status, 0]));
   for (const row of rows) counts[String(row.view_status)] = Number(row.total);
   if (admin) {
-    const shipping = rows.reduce((sum, row) => sum + Number(row.shipping), 0);
-    counts["pending-shipment"] = shipping;
-    counts["follow-up"] = shipping;
+    counts.review = rows.reduce((sum, row) => sum + Number(row.reviews), 0);
+    counts["follow-up"] = rows.reduce((sum, row) => sum + Number(row.following_count), 0);
   }
   return counts;
 }

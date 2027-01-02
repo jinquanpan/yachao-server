@@ -356,7 +356,7 @@ paths:
       parameters:
         - name: status
           in: query
-          description: 管理员 review 包含同店所有未审核预订（含本人），pending-shipment 和 follow-up 仅查询本人审核通过且未完成的预订。普通用户 pending-shipment 为本人未审核预订。status 为原始状态。
+          description: review 包含同店所有未审核预订（含本人），follow-up 为本人审核通过且未完成的预订。pending-shipment 和 pending-receipt 按本人下单查询，与管理视角独立。status 为原始状态。
           schema: { type: string, enum: [all, review, follow-up, pending-payment, pending-shipment, pending-receipt, completed, cancelled, after-sale] }
         - { name: page, in: query, schema: { type: integer } }
         - { name: pageSize, in: query, schema: { type: integer, maximum: 100 } }
